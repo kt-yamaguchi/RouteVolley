@@ -1,0 +1,416 @@
+// Package config defines the system configuration (YAML file read at start)
+// and the test configuration (edited on the Web UI, saved as profiles).
+package config
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/netip"
+	"os"
+	"strconv"
+	"strings"
+
+	"github.com/kt-yamaguchi/routevolley/internal/routegen"
+)
+
+// ---- System configuration --------------------------------------------------
+
+// Port is the system configuration of one tester port.
+type Port struct {
+	Ifname  string `json:"ifname"`
+	Driver  string `json:"driver,omitempty"`   // auto (default) / afxdp / afpacket
+	XDPMode string `json:"xdp_mode,omitempty"` // auto (default) / zerocopy / copy / generic
+	Queues  int    `json:"queues,omitempty"`   // 0 = all queues (RX) / one per TX core (TX)
+}
+
+// System is the system configuration (/etc/routevolley/config.yaml).
+type System struct {
+	Web struct {
+		Listen string `json:"listen"`
+	} `json:"web"`
+	DataDir string `json:"data_dir"`
+	Ports   struct {
+		A Port `json:"a"`
+		B Port `json:"b"`
+	} `json:"ports"`
+	CPU struct {
+		TxCores []int `json:"tx_cores"`
+		RxCores []int `json:"rx_cores"`
+	} `json:"cpu"`
+}
+
+// LoadSystem reads and validates a system configuration file.
+func LoadSystem(path string) (*System, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("システム設定 %s を読めません: %w", path, err)
+	}
+	var s System
+	if err := UnmarshalYAML(b, &s); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	s.Defaults()
+	return &s, s.Validate()
+}
+
+// Defaults fills unset values.
+func (s *System) Defaults() {
+	if s.Web.Listen == "" {
+		s.Web.Listen = "0.0.0.0:8080"
+	}
+	if s.DataDir == "" {
+		s.DataDir = "/var/lib/routevolley"
+	}
+	for _, p := range []*Port{&s.Ports.A, &s.Ports.B} {
+		if p.Driver == "" {
+			p.Driver = "auto"
+		}
+		if p.XDPMode == "" {
+			p.XDPMode = "auto"
+		}
+	}
+}
+
+// Validate checks the system configuration.
+func (s *System) Validate() error {
+	if s.Ports.A.Ifname == "" || s.Ports.B.Ifname == "" {
+		return errors.New("ports.a.ifname と ports.b.ifname を設定してください")
+	}
+	for _, p := range []Port{s.Ports.A, s.Ports.B} {
+		switch p.Driver {
+		case "auto", "afxdp", "afpacket":
+		default:
+			return fmt.Errorf("driver %q は auto / afxdp / afpacket のいずれかにしてください", p.Driver)
+		}
+		switch p.XDPMode {
+		case "auto", "zerocopy", "copy", "generic":
+		default:
+			return fmt.Errorf("xdp_mode %q は auto / zerocopy / copy / generic のいずれかにしてください", p.XDPMode)
+		}
+	}
+	return nil
+}
+
+// TxWorkers returns the number of probe transmit workers (queues).
+func (s *System) TxWorkers() int {
+	if s.Ports.B.Queues > 0 {
+		return s.Ports.B.Queues
+	}
+	if len(s.CPU.TxCores) > 0 {
+		return len(s.CPU.TxCores)
+	}
+	return 1
+}
+
+// ---- Test configuration ----------------------------------------------------
+
+// TestConfig is one test's settings (a "profile" when saved with a name).
+type TestConfig struct {
+	PortA struct {
+		IPv4 string `json:"ipv4"` // e.g. 192.0.2.1/30
+		IPv6 string `json:"ipv6"` // e.g. 2001:db8:a::1/64
+	} `json:"port_a"`
+	PortB struct {
+		IPv4     string `json:"ipv4"`
+		IPv6     string `json:"ipv6"`
+		Gateway4 string `json:"gateway4"` // DUT address on port B side
+		Gateway6 string `json:"gateway6"`
+	} `json:"port_b"`
+	BGP struct {
+		LocalAS         uint32 `json:"local_as"`
+		PeerAS          uint32 `json:"peer_as"`
+		Peer4           string `json:"peer4"` // DUT address on port A side
+		Peer6           string `json:"peer6"`
+		RouterID        string `json:"router_id"`
+		Mode            string `json:"mode"` // active / passive
+		HoldTime        int    `json:"hold_time"`
+		Keepalive       int    `json:"keepalive"`
+		ExtendedMessage string `json:"extended_message"` // auto / on / off
+		Combined        bool   `json:"combined"`         // carry IPv4 and IPv6 in one session
+	} `json:"bgp"`
+	Blocks []Block `json:"blocks"`
+	Probe  struct {
+		PeriodMs int    `json:"period_ms"`
+		DstPort  uint16 `json:"dst_port"`
+		SrcPort  uint16 `json:"src_port"`
+	} `json:"probe"`
+	Test struct {
+		TimeoutSec  int  `json:"timeout_sec"`
+		Precheck    bool `json:"precheck"`
+		Withdraw    bool `json:"withdraw"`
+		CooldownSec int  `json:"cooldown_sec"`
+	} `json:"test"`
+	Note string `json:"note,omitempty"`
+}
+
+// Block is one route block of the test configuration.
+type Block struct {
+	Start       string  `json:"start"` // first prefix
+	Step        string  `json:"step"`  // increment
+	Count       int     `json:"count"`
+	ASPath      string  `json:"as_path,omitempty"`     // space separated, empty = local AS
+	Origin      string  `json:"origin,omitempty"`      // igp / egp / incomplete
+	MED         *uint32 `json:"med,omitempty"`         // nil = not sent
+	Communities string  `json:"communities,omitempty"` // "65001:100 65001:200"
+	NextHop     string  `json:"next_hop,omitempty"`    // empty = port A address
+}
+
+// DefaultTest returns a test configuration with the design's default values
+// and the address plan example of design ch.3.
+func DefaultTest() TestConfig {
+	var c TestConfig
+	c.PortA.IPv4 = "192.0.2.1/30"
+	c.PortA.IPv6 = "2001:db8:a::1/64"
+	c.PortB.IPv4 = "198.51.100.1/30"
+	c.PortB.IPv6 = "2001:db8:b::1/64"
+	c.PortB.Gateway4 = "198.51.100.2"
+	c.PortB.Gateway6 = "2001:db8:b::2"
+	c.BGP.LocalAS = 65001
+	c.BGP.PeerAS = 65000
+	c.BGP.Peer4 = "192.0.2.2"
+	c.BGP.Peer6 = "2001:db8:a::2"
+	c.BGP.RouterID = "192.0.2.1"
+	c.Blocks = []Block{
+		{Start: "10.100.0.0/24", Step: "0.0.1.0", Count: 100000},
+		{Start: "2001:db8:100::/48", Step: "0:0:1::", Count: 100000},
+	}
+	c.Defaults()
+	return c
+}
+
+// Defaults fills unset values with the design defaults (ch.13).
+func (c *TestConfig) Defaults() {
+	if c.Blocks == nil {
+		c.Blocks = []Block{}
+	}
+	if c.BGP.Mode == "" {
+		c.BGP.Mode = "active"
+	}
+	if c.BGP.HoldTime == 0 {
+		c.BGP.HoldTime = 90
+	}
+	if c.BGP.Keepalive == 0 {
+		c.BGP.Keepalive = 30
+	}
+	if c.BGP.ExtendedMessage == "" {
+		c.BGP.ExtendedMessage = "auto"
+	}
+	if c.Probe.PeriodMs == 0 {
+		c.Probe.PeriodMs = 1000
+	}
+	if c.Probe.DstPort == 0 {
+		c.Probe.DstPort = 7747
+	}
+	if c.Probe.SrcPort == 0 {
+		c.Probe.SrcPort = 7747
+	}
+	if c.Test.TimeoutSec == 0 {
+		c.Test.TimeoutSec = 300
+	}
+	if c.Test.CooldownSec == 0 {
+		c.Test.CooldownSec = 30
+	}
+}
+
+// ParseTest decodes a JSON test configuration, applying defaults.
+func ParseTest(b []byte) (*TestConfig, error) {
+	c := TestConfig{}
+	c.Test.Precheck, c.Test.Withdraw = true, true
+	dec := json.NewDecoder(strings.NewReader(string(b)))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&c); err != nil {
+		return nil, fmt.Errorf("試験設定のJSONが不正です: %w", err)
+	}
+	c.Defaults()
+	return &c, nil
+}
+
+// Resolved holds parsed, validated values of a test configuration.
+type Resolved struct {
+	A4, A6       netip.Prefix // port A addresses
+	B4, B6       netip.Prefix // port B addresses
+	GW4, GW6     netip.Addr
+	Peer4, Peer6 netip.Addr
+	RouterID     netip.Addr
+	Specs        []routegen.BlockSpec
+	HasV4, HasV6 bool
+}
+
+func optPrefix(s, what string) (netip.Prefix, error) {
+	if strings.TrimSpace(s) == "" {
+		return netip.Prefix{}, nil
+	}
+	p, err := netip.ParsePrefix(strings.TrimSpace(s))
+	if err != nil {
+		return p, fmt.Errorf("%s %q はアドレス/長の形式で指定してください", what, s)
+	}
+	return p, nil
+}
+
+func optAddr(s, what string) (netip.Addr, error) {
+	if strings.TrimSpace(s) == "" {
+		return netip.Addr{}, nil
+	}
+	a, err := netip.ParseAddr(strings.TrimSpace(s))
+	if err != nil {
+		return a, fmt.Errorf("%s %q が不正です", what, s)
+	}
+	return a, nil
+}
+
+// Resolve validates the configuration and returns parsed values.
+func (c *TestConfig) Resolve() (*Resolved, error) {
+	r := &Resolved{}
+	var err error
+	if r.A4, err = optPrefix(c.PortA.IPv4, "ポートAのIPv4アドレス"); err != nil {
+		return nil, err
+	}
+	if r.A6, err = optPrefix(c.PortA.IPv6, "ポートAのIPv6アドレス"); err != nil {
+		return nil, err
+	}
+	if r.B4, err = optPrefix(c.PortB.IPv4, "ポートBのIPv4アドレス"); err != nil {
+		return nil, err
+	}
+	if r.B6, err = optPrefix(c.PortB.IPv6, "ポートBのIPv6アドレス"); err != nil {
+		return nil, err
+	}
+	if r.GW4, err = optAddr(c.PortB.Gateway4, "ポートBのIPv4ゲートウェイ"); err != nil {
+		return nil, err
+	}
+	if r.GW6, err = optAddr(c.PortB.Gateway6, "ポートBのIPv6ゲートウェイ"); err != nil {
+		return nil, err
+	}
+	if r.Peer4, err = optAddr(c.BGP.Peer4, "BGPピアのIPv4アドレス"); err != nil {
+		return nil, err
+	}
+	if r.Peer6, err = optAddr(c.BGP.Peer6, "BGPピアのIPv6アドレス"); err != nil {
+		return nil, err
+	}
+	if r.RouterID, err = optAddr(c.BGP.RouterID, "ルータID"); err != nil {
+		return nil, err
+	}
+	if !r.RouterID.IsValid() && r.A4.IsValid() {
+		r.RouterID = r.A4.Addr()
+	}
+	if !r.RouterID.Is4() {
+		return nil, errors.New("ルータIDをIPv4形式で指定してください")
+	}
+	if c.BGP.LocalAS == 0 || c.BGP.PeerAS == 0 {
+		return nil, errors.New("自AS番号とDUTのAS番号を指定してください")
+	}
+	if c.BGP.LocalAS == c.BGP.PeerAS {
+		return nil, errors.New("eBGPのみ対応のため、自AS番号とDUTのAS番号は別の値にしてください")
+	}
+	switch c.BGP.Mode {
+	case "active", "passive":
+	default:
+		return nil, errors.New("BGPの接続方式は active か passive にしてください")
+	}
+	switch c.BGP.ExtendedMessage {
+	case "auto", "on", "off":
+	default:
+		return nil, errors.New("Extended Message の設定は auto / on / off にしてください")
+	}
+	if c.BGP.HoldTime != 0 && c.BGP.HoldTime < 3 {
+		return nil, errors.New("Hold Timeは0または3秒以上にしてください")
+	}
+	if c.Probe.PeriodMs != 1000 {
+		return nil, errors.New("初版のプローブ送信周期は1000msのみ対応しています")
+	}
+	if c.Test.TimeoutSec < 1 {
+		return nil, errors.New("タイムアウトは1秒以上にしてください")
+	}
+	if len(c.Blocks) == 0 {
+		return nil, errors.New("経路ブロックを1つ以上指定してください")
+	}
+	for i, b := range c.Blocks {
+		s, err := b.spec()
+		if err != nil {
+			return nil, fmt.Errorf("経路ブロック%d: %w", i+1, err)
+		}
+		if s.Start.Addr().Is6() {
+			r.HasV6 = true
+		} else {
+			r.HasV4 = true
+		}
+		r.Specs = append(r.Specs, s)
+	}
+	type need struct {
+		ok   bool
+		what string
+	}
+	checks := []need{}
+	if r.HasV4 {
+		checks = append(checks,
+			need{r.A4.IsValid() && r.A4.Addr().Is4(), "IPv4経路があるため、ポートAのIPv4アドレスが必要です"},
+			need{r.B4.IsValid() && r.B4.Addr().Is4(), "IPv4経路があるため、ポートBのIPv4アドレスが必要です"},
+			need{r.GW4.Is4(), "IPv4経路があるため、ポートBのIPv4ゲートウェイ（DUTのアドレス）が必要です"},
+		)
+		if !c.BGP.Combined || !r.Peer6.IsValid() {
+			checks = append(checks, need{r.Peer4.Is4(), "IPv4経路があるため、BGPピアのIPv4アドレスが必要です"})
+		}
+	}
+	if r.HasV6 {
+		checks = append(checks,
+			need{r.A6.IsValid() && r.A6.Addr().Is6(), "IPv6経路があるため、ポートAのIPv6アドレスが必要です"},
+			need{r.B6.IsValid() && r.B6.Addr().Is6(), "IPv6経路があるため、ポートBのIPv6アドレスが必要です"},
+			need{r.GW6.Is6(), "IPv6経路があるため、ポートBのIPv6ゲートウェイ（DUTのアドレス）が必要です"},
+		)
+		if !c.BGP.Combined || !r.Peer4.IsValid() {
+			checks = append(checks, need{r.Peer6.Is6(), "IPv6経路があるため、BGPピアのIPv6アドレスが必要です"})
+		}
+	}
+	for _, n := range checks {
+		if !n.ok {
+			return nil, errors.New(n.what)
+		}
+	}
+	return r, nil
+}
+
+func (b Block) spec() (routegen.BlockSpec, error) {
+	var s routegen.BlockSpec
+	p, err := netip.ParsePrefix(strings.TrimSpace(b.Start))
+	if err != nil {
+		return s, fmt.Errorf("開始プレフィックス %q が不正です", b.Start)
+	}
+	st, err := netip.ParseAddr(strings.TrimSpace(b.Step))
+	if err != nil {
+		return s, fmt.Errorf("増分 %q が不正です（例: 0.0.1.0、0:0:1::）", b.Step)
+	}
+	s.Start, s.Step, s.Count = p, st, b.Count
+	for _, f := range strings.Fields(b.ASPath) {
+		as, err := strconv.ParseUint(f, 10, 32)
+		if err != nil {
+			return s, fmt.Errorf("AS_PATH %q が不正です", b.ASPath)
+		}
+		s.Attrs.ASPath = append(s.Attrs.ASPath, uint32(as))
+	}
+	switch strings.ToLower(b.Origin) {
+	case "", "igp":
+		s.Attrs.Origin = routegen.OriginIGP
+	case "egp":
+		s.Attrs.Origin = routegen.OriginEGP
+	case "incomplete":
+		s.Attrs.Origin = routegen.OriginIncomplete
+	default:
+		return s, fmt.Errorf("ORIGIN %q は igp / egp / incomplete のいずれかにしてください", b.Origin)
+	}
+	s.Attrs.MED = b.MED
+	for _, f := range strings.FieldsFunc(b.Communities, func(r rune) bool { return r == ' ' || r == ',' }) {
+		c, err := routegen.ParseCommunity(f)
+		if err != nil {
+			return s, err
+		}
+		s.Attrs.Communities = append(s.Attrs.Communities, c)
+	}
+	if b.NextHop != "" {
+		nh, err := netip.ParseAddr(strings.TrimSpace(b.NextHop))
+		if err != nil {
+			return s, fmt.Errorf("NEXT_HOP %q が不正です", b.NextHop)
+		}
+		s.Attrs.NextHop = nh
+	}
+	return s, nil
+}

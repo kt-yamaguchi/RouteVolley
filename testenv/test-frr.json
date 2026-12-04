@@ -1,0 +1,11 @@
+{
+  "port_a": { "ipv4": "192.0.2.1/30", "ipv6": "2001:db8:a::1/64" },
+  "port_b": { "ipv4": "198.51.100.1/30", "ipv6": "2001:db8:b::1/64", "gateway4": "198.51.100.2", "gateway6": "2001:db8:b::2" },
+  "bgp": { "local_as": 65001, "peer_as": 65000, "peer4": "192.0.2.2", "peer6": "2001:db8:a::2", "router_id": "192.0.2.1" },
+  "blocks": [
+    { "start": "10.100.0.0/24", "step": "0.0.1.0", "count": 50000 },
+    { "start": "2001:db8:100::/48", "step": "0:0:1::", "count": 50000 }
+  ],
+  "test": { "timeout_sec": 120, "cooldown_sec": 10, "precheck": true, "withdraw": true },
+  "note": "testenv FRR 10万経路"
+}

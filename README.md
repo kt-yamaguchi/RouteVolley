@@ -1,0 +1,266 @@
+# RouteVolley
+
+RouteVolley は、ルータ（DUT）の **BGP経路学習性能（データプレーン収束時間）** を計測する試験ツールです。
+DUTに最大200万経路をeBGPで一気に広報し、全プレフィックス宛てのプローブ（UDP）を1秒周期で送り続けて、
+各プレフィックスに初めてプローブが届いた時刻から「実際に転送できるようになるまでの時間」を求めます。
+計測手法は [RFC 7747](https://www.rfc-editor.org/rfc/rfc7747) の考え方に沿っています。
+
+```
+            ポートB（送信）                       ポートA（BGP＋受信）
+ テスタ ──── プローブ ────▶  DUT  ──── プローブ ────▶ テスタ
+                              ▲
+                              └──── BGP UPDATE（最大200万経路）──── テスタ
+```
+
+- Linux（Ubuntu 24.04）上で動く Go の単一バイナリ（Web画面を埋め込み）
+- IPv4 / IPv6 ユニキャスト、eBGP、4オクテットAS、MP-BGP、Extended Message（RFC 8654）
+- プローブ送受信は AF_XDP（ゼロコピー／コピー）。使えない環境では AF_PACKET で動作
+- Web画面で設定・開始・停止・進捗（1秒ごと）・結果閲覧・過去結果の比較
+- 結果は CSV / JSON で出力
+
+> **状態**: 初版（設計書のフェーズ1〜4）。開発環境での機能確認は済んでいますが、
+> 実機NICでの性能（200万パケット/秒）と実機ルータでの検証（フェーズ5）はこれからです。
+> 下の「実機で確認してほしい項目」を参照してください。
+
+## 必要なもの
+
+| 項目 | 内容 |
+| --- | --- |
+| OS | Ubuntu 24.04 LTS（Linuxカーネル 6.8） |
+| 権限 | root（または CAP_NET_ADMIN・CAP_NET_RAW・CAP_BPF・CAP_SYS_ADMIN・CAP_NET_BIND_SERVICE） |
+| NIC | AF_XDPゼロコピー対応NIC（Intel E810/X710、NVIDIA ConnectX-5以降など）を推奨。ポートA・Bは別の物理ポート、10G以上 |
+| ハードウェア目安 | CPU 8コア以上、メモリ16GB以上 |
+| ビルド | Go 1.24 以上（外部ライブラリは不要）。Web画面を変更する場合のみ TypeScript |
+
+## ビルドとインストール
+
+```sh
+make build          # bin/routevolley, bin/probe-bench, bin/fakedut
+sudo make install   # /usr/local/bin と /etc/routevolley/config.yaml（例）を配置
+```
+
+Web画面はビルド済みのファイル（`web/dist`）をリポジトリに含めているので、Goだけでビルドできます。
+`web/src`（TypeScript）や `web/static` を変更したときは `make web`（`tsc` が必要）で `web/dist` を作り直してください。
+
+systemd で動かす場合は `deploy/routevolley.service` を使います。
+
+## 使い方
+
+### 1. テスタの準備
+
+ポートA・Bのインターフェースに、試験設定で使うアドレスを設定しておきます（ツールは設定済みかを確認し、なければエラーにします）。
+
+```sh
+sudo ip addr add 192.0.2.1/30 dev ens1f0          # ポートA
+sudo ip -6 addr add 2001:db8:a::1/64 dev ens1f0
+sudo ip addr add 198.51.100.1/30 dev ens1f1       # ポートB
+sudo ip -6 addr add 2001:db8:b::1/64 dev ens1f1
+```
+
+システム設定（`/etc/routevolley/config.yaml`）でインターフェース名と使うCPUを指定します。例は `deploy/config.example.yaml`。
+
+```yaml
+web:
+  listen: "0.0.0.0:8080"
+data_dir: "/var/lib/routevolley"
+ports:
+  a: { ifname: "ens1f0", xdp_mode: "auto", queues: 0 }   # 0 = 全キュー
+  b: { ifname: "ens1f1", xdp_mode: "auto", queues: 0 }
+cpu:
+  tx_cores: [2, 3]
+  rx_cores: [4, 5]
+```
+
+### 2. DUTの準備（設計書2章の前提条件）
+
+- 試験用プレフィックスを含む**デフォルトルートや集約経路がない**こと（あると事前チェックで検出して試験を始めません）
+- ポートA側のeBGPピアから学習した経路をそのままFIBに入れること（フィルタや maximum-prefix で弾かない）
+- ポートB側のインターフェースでプローブを受け取ってルーティングできること
+
+### 3. Web画面から試験する
+
+```sh
+sudo routevolley serve -c /etc/routevolley/config.yaml
+```
+
+ブラウザで `http://<テスタ>:8080/` を開き、「試験設定」で設定を保存し、「試験実行」で開始します。
+試験は 待機 → 準備 → BGP確立待ち → 事前チェック → 計測中 → 後処理 の順に進み、
+計測中は到達状況が1秒ごとにグラフ表示されます。終了後は「結果一覧・比較」で結果の詳細、CSV/JSONの出力、複数結果の重ね合わせができます。
+
+### 4. コマンドラインで試験する（フェーズ3）
+
+```sh
+sudo routevolley run -c /etc/routevolley/config.yaml -t test.json     # 試験設定ファイルを指定
+sudo routevolley run -c /etc/routevolley/config.yaml -profile MX204   # 保存済みプロファイル
+sudo routevolley run -c /etc/routevolley/config.yaml                  # Web画面で保存した現在の設定
+```
+
+試験設定の例は `testenv/test-frr.json`。全プレフィックスに到達すれば終了コード0、それ以外は1です。
+
+### 5. 性能検証ツール（フェーズ1）
+
+BGPなしで、ポートBからプローブを指定レートで送り、ポートAで受信・集計します。
+
+```sh
+# ポート同士を直結して、IPv4を200万パケット/秒で60秒
+sudo probe-bench -tx ens1f1 -rx ens1f0 -family 4 -rate 2000000 -duration 60 -tx-cores 2,3 -rx-cores 4,5
+# IPv6
+sudo probe-bench -tx ens1f1 -rx ens1f0 -family 6 -rate 2000000 -duration 60 -tx-cores 2,3 -rx-cores 4,5
+# DUTを経由する場合は -dst-mac にDUTのポートB側MACを指定（DUTに宛先プレフィックスへの経路が必要）
+```
+
+毎秒の送受信レートを表示し、最後に「合格（取りこぼしなし、送信遅延なし）」または「不合格」を判定します。
+
+## 簡易テスト環境
+
+実機がなくても動作確認できる環境を2種類用意しています。どちらも veth 上の AF_XDP はコピーモードになるため、**機能の確認用**です（10万経路程度まで）。
+
+### FRRouting を疑似DUTにする（設計書の構成）
+
+```sh
+sudo apt install frr iproute2
+sudo testenv/setup.sh up        # netns rv-dut に FRR（AS65000）、テスタ側に rvA / rvB を作る
+sudo routevolley run -c testenv/config.yaml -t testenv/test-frr.json
+sudo testenv/setup.sh status    # BGPの状態とDUTのFIB経路数
+sudo testenv/setup.sh down
+```
+
+### fakedut（FRR不要のソフトウェアDUT）
+
+veth と network namespace を自分で作り、受動eBGPで経路を受け取り、「FIBにインストール済み」の経路宛てのプローブだけを転送します。
+インストール速度を指定できるので、収束曲線の形が予想できる条件（設計書 V-04）を作れます。終了すると veth も消えます。
+
+```sh
+sudo bin/fakedut -rate 20000                      # 2万経路/秒でFIBにインストール
+sudo bin/routevolley serve -c testenv/fakedut/config.yaml
+sudo bin/fakedut -default                         # デフォルトルートがある状態（事前チェックNGの確認 V-05）
+sudo bin/fakedut -reject 1000                     # 1000経路に1つをインストールしない（未到達の確認 V-06）
+sudo bin/fakedut -net-a 203.0.113.0/30            # 192.0.2.0/30 が既に使われているホストで
+```
+
+## 試験結果
+
+`<data_dir>/results/<試験ID>/`（試験IDは `20261204-153000-001` 形式）に保存します。
+
+| ファイル | 内容 |
+| --- | --- |
+| meta.json | 試験条件、ツールのバージョン、NIC・AF_XDPモード、開始・終了時刻、終了理由、主要指標、BGP・プローブの統計 |
+| arrivals.bin | プレフィックスIDごとの初回到達・最終到達（T0からのナノ秒、未到達は -1）と受信数。`RVA1` + 件数(uint32) + 20バイト固定長レコード（リトルエンディアン） |
+| curve.csv | 10ms刻みの累積曲線 `elapsed_ms, reached, reached_ratio, reached_v4, reached_ratio_v4, reached_v6, reached_ratio_v6` |
+| events.log | BGPイベント・状態遷移・警告（T0以降は `[T0+秒]` 付き） |
+
+出力形式（`GET /api/tests/{id}/export?format=...`）:
+`csv`（累積曲線）、`prefix_csv`（`prefix_id, prefix, probe_addr, first_arrival_us, last_arrival_us, rx_count`、未到達は空欄）、`json`（主要指標と試験条件）。
+経過時間はすべて T0（最初のUPDATEを書き込み始め、プローブ送信を始めた時刻）を0とした値です。
+
+主要指標: 最初の到達、50%・90%・99%・100%到達時間（100% = 収束時間）、UPDATE送信完了時間、到達率・未到達数、送信・受信・破棄・取りこぼし数、送信が遅れた周期。IPv4とIPv6を同時に試験した場合はアドレスファミリごとにも出します。
+
+## API
+
+画面からできることはすべてAPIでもできます（初版は認証なし。社内ネットワーク限定で使ってください）。
+
+| メソッド | パス | 内容 |
+| --- | --- | --- |
+| GET | /api/status | 現在の状態、進捗、BGPセッション、ポート、直近の結果 |
+| GET / PUT | /api/config | 現在の試験設定の取得・更新（PUTは検証結果も返す） |
+| GET | /api/config/default | 試験設定の初期値 |
+| POST | /api/config/validate | 試験設定の検証のみ |
+| GET / POST / DELETE | /api/profiles, /api/profiles/{name} | 設定プロファイルの一覧・取得・保存（`{"name","config"}`）・削除 |
+| POST | /api/tests | 試験開始（本文が空なら現在の設定）。試験IDを返す |
+| POST | /api/tests/{id}/stop | 試験の中止（`current` で実行中の試験） |
+| GET | /api/tests | 試験結果の一覧 |
+| GET / DELETE | /api/tests/{id} | 試験結果の詳細（meta.json）・削除 |
+| GET | /api/tests/{id}/curve | 累積曲線（10ms刻み） |
+| GET | /api/tests/{id}/unreached?limit=N | 未到達プレフィックス |
+| GET | /api/tests/{id}/events | イベントログ |
+| GET | /api/tests/{id}/export?format=csv\|prefix_csv\|json | CSV / JSON 出力 |
+| WS | /api/ws | 進捗（1秒ごと）・状態変化・イベントの配信 |
+
+```sh
+curl -X PUT  --data @test.json http://tester:8080/api/config
+curl -X POST http://tester:8080/api/tests
+curl http://tester:8080/api/tests/20261204-153000-001
+```
+
+## リポジトリ構成
+
+```
+cmd/routevolley/    メイン（Webサーバ＋試験エンジン、CLI実行）
+cmd/probe-bench/    フェーズ1の性能検証ツール
+internal/bgp/       BGPスピーカー（自作）、UPDATE事前組み立て
+internal/routegen/  経路生成、プローブアドレス決定、重なり検証
+internal/probe/     プローブの形式、AF_XDP / AF_PACKET 送受信、XDPプログラム、送信ペース制御、到達記録
+internal/engine/    試験シーケンス（6状態）
+internal/store/     結果保存、指標・累積曲線の計算、CSV出力
+internal/api/       REST API、WebSocket
+internal/config/    システム設定（YAML）・試験設定
+web/                Web画面（src: TypeScript、static: HTML/CSS、dist: ビルド済み）
+testenv/            簡易テスト環境（netns＋FRR、fakedut）
+deploy/             設定例、systemdユニット
+```
+
+送受信はインターフェース（`probe.TxQueue` / `probe.RxQueue`）で抽象化しているので、DPDKなど別の方式を追加できます。
+
+## 設計書との差分
+
+設計書（14章「本書と異なる実装にした場合は理由を記録する」）に従い、異なる点を記録します。
+主な理由は、**開発環境でGoモジュールとnpmパッケージを取得できなかった**ことです。その結果、外部ライブラリなしで動くように実装しています。
+ライブラリを使える環境になれば、下の該当箇所は差し替えられます。
+
+| 項目 | 設計書 | 初版の実装 | 理由・補足 |
+| --- | --- | --- | --- |
+| AF_XDP | go-afxdp | `internal/probe/afxdp.go` でカーネルABI（if_xdp.h）を直接使用 | ライブラリ取得不可。UMEM・4リング・need_wakeup・統計を実装 |
+| XDPプログラム | cilium/ebpf で読み込み | eBPF命令を Go で組み立て（`ebpf.go`）、bpf(2) で読み込み、BPF link で装着 | 同上。プロセス終了時に自動で外れる |
+| 結果一覧 | SQLite（results.db） | 各試験の meta.json を走査して一覧を作る | SQLiteドライバ取得不可。数百件程度なら十分速い |
+| システム設定 | YAML | YAMLのサブセット（マップ、リスト、フロー記法、コメント）を自前で解析 | YAMLライブラリ取得不可。設計書の設定例はそのまま読める |
+| WebSocket | （ライブラリ想定） | RFC 6455 の最小実装（サーバ→テキスト、ping/close対応） | ライブラリ取得不可 |
+| Web画面 | TypeScript＋React＋Apache ECharts | TypeScript（フレームワークなし）＋自作のCanvasグラフ | npm取得不可（TypeScriptコンパイラのみ利用可能）。曲線は10ms刻みに集約済みのデータを描画 |
+| 送受信方式 | AF_XDP | AF_XDP に加え、AF_PACKET（フォールバック）を追加 | AF_XDPが使えない環境でも機能確認できるように。性能目標は満たさない（警告を記録） |
+| 時刻源 | CLOCK_MONOTONIC | Goのモノトニック時計（CLOCK_MONOTONIC）のプロセス起動時からの経過ns | 全イベントを同じ時刻源で記録する点は同じ。tx_time_ns もこの値 |
+| 宛先からの逆引き | ペイロード破損時の照合用 | prefix_id が指すプレフィックスのプローブアドレスと宛先が一致するかを照合し、不一致は「不正」として数える | 200万件の逆引き表を持たずに同じ目的を果たす |
+| インターフェースのアドレス | — | ツールは設定しない。設定済みかを確認し、なければ `ip addr add` の例を示してエラー | テスタのネットワーク設定を勝手に変えないため |
+| BGPセッション | — | 試験ごとに確立し、後処理（取り消し・待ち時間）の後に Cease で閉じる | 状態遷移図（BGP確立待ち→…→後処理→待機）に合わせた |
+| 送信の遅延判定 | 周期内に送り切れなければ遅延 | 周期終了から周期の1%（最低1ms）を超えて遅れたら遅延 | スケジューリングの微小な揺れ（0.1ms程度）を遅延と数えないため |
+| API | 11章の表 | 追加: `DELETE /api/tests/{id}`、`POST /api/config/validate`、`GET /api/tests/{id}/unreached`、`/events`、`/api/system` | 画面の機能に必要なため |
+| 試験ツール | netns＋FRRの簡易テスト環境 | 加えて fakedut（FRR不要のソフトウェアDUT） | FIBインストール速度を制御でき、V-04〜V-06を手軽に確認できる |
+
+## 開発環境で確認したこと
+
+開発環境: Linux 6.18（仮想マシン、2 vCPU、**IPv6なし**、FRR・iproute2なし）
+
+- 単体テスト（`go test ./...`）: BGPメッセージの既知バイト列照合、20万経路のUPDATE往復、セッション確立と広報、経路生成と重なり検証、プローブのチェックサム、到達記録、YAML、結果保存・指標・累積曲線
+- ベンチマーク: 200万経路の生成 約55ms、200万経路のUPDATE組み立て 約53ms（約11MB）、プローブ1件の組み立て 約20ns、受信1件の判定 約45ns（いずれもメモリ確保なし）
+- XDPプログラムがカーネルの検証器を通り、AF_XDPの受信・送信が動作すること（loopback、veth ネイティブXDP＋コピーモード）
+- fakedut を相手に IPv4 4万経路で試験が最後まで通ること（全到達、事前チェックNG、未到達の検出、経路の取り消し、Cease）
+- Web画面（ダッシュボード、試験設定、試験実行のリアルタイム表示、結果詳細、比較）とREST API・WebSocket
+
+## 実機で確認してほしい項目
+
+### フェーズ1（AF_XDP性能）
+
+- [ ] `probe-bench` で IPv4・IPv6 それぞれ 200万パケット/秒を60秒間、取りこぼしなく送受信できるか（V-01）
+- [ ] 表示される受信・送信のモードが `zerocopy/native` になっているか（なっていなければ NIC ドライバと `xdp_mode` を確認）
+- [ ] `-tx-cores` / `-rx-cores` とワーカー数の組み合わせで、送信が遅れた周期が0になるか
+- [ ] NICの全受信キューにAF_XDPソケットが結び付くか（結果の「キュー n/m」の表示）
+
+### フェーズ2（BGP）
+
+- [ ] FRRouting（`testenv/setup.sh`）で IPv4 100万＋IPv6 100万経路を広報し、FRR側の学習経路数が一致するか（V-03）。取り消しで0に戻るか
+- [ ] **IPv6の経路広報と試験**（開発環境にIPv6がなかったため、MP_REACH/MP_UNREACHの実機確認は未実施）
+- [ ] 200万経路のUPDATE書き込み完了時間が1秒以内か（V-02。DUTの受信窓で律速される場合を除く）
+- [ ] 受動接続（DUTから接続）、Extended Message 非対応のDUT、IPv4/IPv6を1セッションにまとめる設定
+
+### フェーズ3（試験エンジン）
+
+- [ ] 簡易テスト環境で試験が最後まで通り、全プレフィックス到達と累積曲線が出力されるか
+- [ ] DUTにデフォルトルートを入れて事前チェックで止まるか（V-05）、一部の経路をフィルタして未到達が正しく出るか（V-06）
+- [ ] 同じ条件で10回連続実行して、すべて正常終了するか（V-07）
+
+### フェーズ4（Web画面）
+
+- [ ] ブラウザだけで設定から結果比較まで完結するか
+- [ ] 200万経路の試験で、結果詳細の表示とプレフィックス別CSV出力が実用的な時間で終わるか
+
+## ライセンス
+
+MIT License（[LICENSE](LICENSE)）

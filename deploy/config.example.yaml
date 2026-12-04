@@ -1,0 +1,13 @@
+# RouteVolley システム設定（/etc/routevolley/config.yaml）
+web:
+  listen: "0.0.0.0:8080"          # Web画面とAPIの待ち受け（初版は認証なし。社内ネットワーク限定で使う）
+data_dir: "/var/lib/routevolley"  # 試験結果・プロファイルの保存先
+ports:
+  # driver:   auto（AF_XDP→だめならAF_PACKET）/ afxdp / afpacket
+  # xdp_mode: auto（ネイティブ＋ゼロコピー→コピー→汎用）/ zerocopy / copy / generic
+  # queues:   ポートA = 受信に使うキュー数（0 = 全キュー）、ポートB = 送信ワーカー数（0 = tx_cores の数）
+  a: { ifname: "ens1f0", driver: "auto", xdp_mode: "auto", queues: 0 }   # BGP＋プローブ受信
+  b: { ifname: "ens1f1", driver: "auto", xdp_mode: "auto", queues: 0 }   # プローブ送信
+cpu:
+  tx_cores: [2, 3]   # プローブ送信に専用で使うCPU
+  rx_cores: [4, 5]   # プローブ受信に専用で使うCPU

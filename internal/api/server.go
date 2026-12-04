@@ -1,0 +1,455 @@
+// Package api implements the REST API, the WebSocket progress feed and
+// serves the embedded Web UI (design ch.11).
+package api
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net/http"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/kt-yamaguchi/routevolley/internal/config"
+	"github.com/kt-yamaguchi/routevolley/internal/engine"
+	"github.com/kt-yamaguchi/routevolley/internal/routegen"
+	"github.com/kt-yamaguchi/routevolley/internal/store"
+)
+
+// Server bundles the HTTP handlers.
+type Server struct {
+	eng *engine.Engine
+	st  *store.Store
+	ui  fs.FS
+}
+
+// New creates the API server. ui is the static Web UI file system.
+func New(eng *engine.Engine, st *store.Store, ui fs.FS) *Server {
+	return &Server{eng: eng, st: st, ui: ui}
+}
+
+// Handler returns the HTTP handler.
+func (s *Server) Handler() http.Handler {
+	m := http.NewServeMux()
+	m.HandleFunc("GET /api/status", s.status)
+	m.HandleFunc("GET /api/system", s.system)
+	m.HandleFunc("GET /api/config", s.getConfig)
+	m.HandleFunc("PUT /api/config", s.putConfig)
+	m.HandleFunc("GET /api/config/default", s.defaultConfig)
+	m.HandleFunc("POST /api/config/validate", s.validate)
+	m.HandleFunc("GET /api/profiles", s.listProfiles)
+	m.HandleFunc("GET /api/profiles/{name}", s.getProfile)
+	m.HandleFunc("POST /api/profiles", s.saveProfile)
+	m.HandleFunc("DELETE /api/profiles/{name}", s.deleteProfile)
+	m.HandleFunc("POST /api/tests", s.startTest)
+	m.HandleFunc("POST /api/tests/{id}/stop", s.stopTest)
+	m.HandleFunc("GET /api/tests", s.listTests)
+	m.HandleFunc("GET /api/tests/{id}", s.getTest)
+	m.HandleFunc("DELETE /api/tests/{id}", s.deleteTest)
+	m.HandleFunc("GET /api/tests/{id}/curve", s.curve)
+	m.HandleFunc("GET /api/tests/{id}/unreached", s.unreached)
+	m.HandleFunc("GET /api/tests/{id}/events", s.events)
+	m.HandleFunc("GET /api/tests/{id}/export", s.export)
+	m.HandleFunc("GET /api/ws", s.ws)
+	m.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
+		writeErr(w, http.StatusNotFound, errors.New("APIが見つかりません"))
+	})
+	if s.ui != nil {
+		m.Handle("/", http.FileServerFS(s.ui))
+	}
+	return logRequests(m)
+}
+
+func logRequests(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		h.ServeHTTP(w, r)
+	})
+}
+
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(code)
+	e := json.NewEncoder(w)
+	e.SetEscapeHTML(false)
+	e.Encode(v)
+}
+
+func writeErr(w http.ResponseWriter, code int, err error) {
+	writeJSON(w, code, map[string]string{"error": err.Error()})
+}
+
+func readBody(r *http.Request) ([]byte, error) {
+	return io.ReadAll(io.LimitReader(r.Body, 4<<20))
+}
+
+func (s *Server) status(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.eng.Status())
+}
+
+func (s *Server) system(w http.ResponseWriter, r *http.Request) {
+	host, _ := os.Hostname()
+	writeJSON(w, http.StatusOK, map[string]any{"system": s.eng.System(), "hostname": host, "version": s.eng.Status().Version, "max_routes": routegen.MaxRoutes})
+}
+
+func (s *Server) getConfig(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.st.LoadCurrent())
+}
+
+func (s *Server) defaultConfig(w http.ResponseWriter, r *http.Request) {
+	c := config.DefaultTest()
+	c.Test.Precheck, c.Test.Withdraw = true, true
+	writeJSON(w, http.StatusOK, c)
+}
+
+// validationResult reports whether a configuration can be run.
+type validationResult struct {
+	OK     bool               `json:"ok"`
+	Error  string             `json:"error,omitempty"`
+	Config *config.TestConfig `json:"config,omitempty"`
+	Routes int                `json:"routes,omitempty"`
+}
+
+func validateCfg(c *config.TestConfig) validationResult {
+	res, err := c.Resolve()
+	if err != nil {
+		return validationResult{Error: err.Error(), Config: c}
+	}
+	if _, err := routegen.Generate(res.Specs); err != nil {
+		return validationResult{Error: err.Error(), Config: c}
+	}
+	n := 0
+	for _, b := range res.Specs {
+		n += b.Count
+	}
+	return validationResult{OK: true, Config: c, Routes: n}
+}
+
+func (s *Server) putConfig(w http.ResponseWriter, r *http.Request) {
+	b, err := readBody(r)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	c, err := config.ParseTest(b)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if err := s.st.SaveCurrent(c); err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, validateCfg(c))
+}
+
+func (s *Server) validate(w http.ResponseWriter, r *http.Request) {
+	b, err := readBody(r)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	c, err := config.ParseTest(b)
+	if err != nil {
+		writeJSON(w, http.StatusOK, validationResult{Error: err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, validateCfg(c))
+}
+
+func (s *Server) listProfiles(w http.ResponseWriter, r *http.Request) {
+	names, err := s.st.Profiles()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, names)
+}
+
+func (s *Server) getProfile(w http.ResponseWriter, r *http.Request) {
+	c, err := s.st.LoadProfile(r.PathValue("name"))
+	if err != nil {
+		writeErr(w, http.StatusNotFound, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, c)
+}
+
+func (s *Server) saveProfile(w http.ResponseWriter, r *http.Request) {
+	b, err := readBody(r)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	var req struct {
+		Name   string          `json:"name"`
+		Config json.RawMessage `json:"config"`
+	}
+	if err := json.Unmarshal(b, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	c, err := config.ParseTest(req.Config)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if err := s.st.SaveProfile(strings.TrimSpace(req.Name), c); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"name": strings.TrimSpace(req.Name)})
+}
+
+func (s *Server) deleteProfile(w http.ResponseWriter, r *http.Request) {
+	if err := s.st.DeleteProfile(r.PathValue("name")); err != nil {
+		writeErr(w, http.StatusNotFound, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// startTest starts a test with the body's configuration, or the current
+// configuration when the body is empty. The configuration used is saved as
+// the current one.
+func (s *Server) startTest(w http.ResponseWriter, r *http.Request) {
+	b, err := readBody(r)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	c := s.st.LoadCurrent()
+	explicit := false
+	switch strings.TrimSpace(string(b)) {
+	case "", "{}", "null":
+	default:
+		if c, err = config.ParseTest(b); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		explicit = true
+	}
+	if v := validateCfg(c); !v.OK {
+		writeErr(w, http.StatusBadRequest, errors.New(v.Error))
+		return
+	}
+	if explicit {
+		_ = s.st.SaveCurrent(c) // only a configuration that passed validation
+	}
+	id, err := s.eng.Start(*c)
+	if err != nil {
+		code := http.StatusBadRequest
+		if errors.Is(err, engine.ErrBusy) {
+			code = http.StatusConflict
+		}
+		writeErr(w, code, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]string{"id": id})
+}
+
+func (s *Server) stopTest(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if id == "current" {
+		id = ""
+	}
+	if err := s.eng.Stop(id); err != nil {
+		writeErr(w, http.StatusConflict, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]string{"status": "stopping"})
+}
+
+func (s *Server) listTests(w http.ResponseWriter, r *http.Request) {
+	l, err := s.st.List()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	if l == nil {
+		l = []store.Summary{}
+	}
+	writeJSON(w, http.StatusOK, l)
+}
+
+func (s *Server) meta(w http.ResponseWriter, r *http.Request) (*store.Meta, bool) {
+	m, err := s.st.LoadMeta(r.PathValue("id"))
+	if err != nil {
+		writeErr(w, http.StatusNotFound, err)
+		return nil, false
+	}
+	return m, true
+}
+
+func (s *Server) getTest(w http.ResponseWriter, r *http.Request) {
+	if m, ok := s.meta(w, r); ok {
+		writeJSON(w, http.StatusOK, m)
+	}
+}
+
+func (s *Server) deleteTest(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if st := s.eng.Status().Progress; st.State != engine.Idle && st.TestID == id {
+		writeErr(w, http.StatusConflict, errors.New("実行中の試験は削除できません"))
+		return
+	}
+	if _, ok := s.meta(w, r); !ok {
+		return
+	}
+	if err := s.st.Delete(id); err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) curve(w http.ResponseWriter, r *http.Request) {
+	m, ok := s.meta(w, r)
+	if !ok {
+		return
+	}
+	c, err := s.st.LoadCurve(m.ID, m)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, errors.New("この試験には累積曲線のデータがありません"))
+		return
+	}
+	writeJSON(w, http.StatusOK, c)
+}
+
+func (s *Server) table(m *store.Meta) (*routegen.Table, error) {
+	cfg := m.Config
+	res, err := cfg.Resolve()
+	if err != nil {
+		return nil, err
+	}
+	return routegen.Generate(res.Specs)
+}
+
+func (s *Server) unreached(w http.ResponseWriter, r *http.Request) {
+	m, ok := s.meta(w, r)
+	if !ok {
+		return
+	}
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	if limit <= 0 || limit > 100000 {
+		limit = 1000
+	}
+	recs, err := s.st.LoadArrivals(m.ID)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, errors.New("この試験には到達データがありません"))
+		return
+	}
+	tbl, err := s.table(m)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	list, total := store.Unreached(tbl, recs, limit)
+	if list == nil {
+		list = []string{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"total": total, "prefixes": list})
+}
+
+func (s *Server) events(w http.ResponseWriter, r *http.Request) {
+	p, err := s.st.EventsPath(r.PathValue("id"))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	b, err := os.ReadFile(p)
+	if err != nil {
+		if st := s.eng.Status().Progress; st.TestID == r.PathValue("id") {
+			b = []byte(strings.Join(s.eng.Events(), "\n") + "\n")
+		} else {
+			writeErr(w, http.StatusNotFound, errors.New("イベントログがありません"))
+			return
+		}
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Write(b)
+}
+
+func (s *Server) export(w http.ResponseWriter, r *http.Request) {
+	m, ok := s.meta(w, r)
+	if !ok {
+		return
+	}
+	format := r.URL.Query().Get("format")
+	attach := func(name, ctype string) {
+		w.Header().Set("Content-Type", ctype)
+		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="routevolley-%s-%s"`, m.ID, name))
+	}
+	switch format {
+	case "", "csv", "curve_csv":
+		c, err := s.st.LoadCurve(m.ID, m)
+		if err != nil {
+			writeErr(w, http.StatusNotFound, errors.New("累積曲線のデータがありません"))
+			return
+		}
+		attach("curve.csv", "text/csv; charset=utf-8")
+		store.WriteCurveCSV(w, c)
+	case "prefix_csv":
+		recs, err := s.st.LoadArrivals(m.ID)
+		if err != nil {
+			writeErr(w, http.StatusNotFound, errors.New("到達データがありません"))
+			return
+		}
+		tbl, err := s.table(m)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		attach("prefixes.csv", "text/csv; charset=utf-8")
+		store.WritePrefixCSV(w, tbl, recs)
+	case "json":
+		attach("result.json", "application/json")
+		e := json.NewEncoder(w)
+		e.SetIndent("", "  ")
+		e.Encode(m)
+	default:
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("format %q には対応していません（csv / prefix_csv / json）", format))
+	}
+}
+
+func (s *Server) ws(w http.ResponseWriter, r *http.Request) {
+	c, err := upgrade(w, r)
+	if err != nil {
+		return
+	}
+	defer c.Close()
+	ch, cancel := s.eng.Subscribe()
+	defer cancel()
+	send := func(v any) error {
+		b, _ := json.Marshal(v)
+		return c.WriteText(b)
+	}
+	if err := send(engine.Message{Type: "status", Data: s.eng.Status()}); err != nil {
+		return
+	}
+	gone := make(chan struct{})
+	go func() { c.readLoop(); close(gone) }()
+	ping := time.NewTicker(30 * time.Second)
+	defer ping.Stop()
+	for {
+		select {
+		case <-gone:
+			return
+		case m, ok := <-ch:
+			if !ok {
+				return
+			}
+			if err := send(m); err != nil {
+				return
+			}
+		case <-ping.C:
+			if err := c.writeFrame(0x9, nil); err != nil {
+				return
+			}
+		}
+	}
+}

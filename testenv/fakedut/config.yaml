@@ -1,0 +1,10 @@
+# System configuration for trying RouteVolley with testenv/fakedut
+web:
+  listen: "127.0.0.1:8080"
+data_dir: "/tmp/routevolley-data"
+ports:
+  a: { ifname: "rvA", driver: "auto", xdp_mode: "auto" }
+  b: { ifname: "rvB", driver: "auto", xdp_mode: "auto" }
+cpu:
+  tx_cores: []
+  rx_cores: []

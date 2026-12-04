@@ -1,0 +1,420 @@
+// Command fakedut is a minimal software "DUT" for trying RouteVolley without
+// a router or FRRouting. It creates two veth pairs, moves the DUT ends into a
+// private network namespace, speaks passive eBGP there, and forwards probe
+// packets from port B to port A only for prefixes it has "installed" in its
+// FIB, at a configurable installation rate. Everything is removed when the
+// process exits. Functional testing only (AF_PACKET, copy mode).
+//
+//	sudo fakedut -rate 50000
+//	sudo routevolley serve -c testenv/fakedut/config.yaml
+package main
+
+import (
+	"encoding/binary"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/netip"
+	"os"
+	"os/signal"
+	"runtime"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/kt-yamaguchi/routevolley/internal/bgp"
+)
+
+var (
+	rate     = flag.Int("rate", 50000, "FIBへの経路インストール速度（経路/秒）、0で即時")
+	delay    = flag.Duration("delay", 50*time.Millisecond, "UPDATE受信からインストール開始までの遅れ")
+	reject   = flag.Int("reject", 0, "N番目ごとの経路をインストールしない（未到達の検証用、0で無効）")
+	deflt    = flag.Bool("default", false, "デフォルトルートがある状態を模擬する（事前チェックの検証用）")
+	as       = flag.Uint("as", 65000, "DUTのAS番号")
+	extmsg   = flag.Bool("extmsg", true, "Extended Message を広告する")
+	testerA  = flag.String("a", "rvA", "テスタ側ポートA（作成するveth）")
+	testerB  = flag.String("b", "rvB", "テスタ側ポートB（作成するveth）")
+	noTester = flag.Bool("no-tester-addr", false, "テスタ側vethにアドレスを設定しない")
+	netA     = flag.String("net-a", "192.0.2.0/30", "ポートA側のIPv4サブネット（テスタ .1、DUT .2）")
+	netB     = flag.String("net-b", "198.51.100.0/30", "ポートB側のIPv4サブネット（テスタ .1、DUT .2）")
+)
+
+// setPlan replaces the IPv4 addresses of the plan with -net-a / -net-b.
+func setPlan() {
+	host := func(n string, i int) netip.Prefix {
+		p := netip.MustParsePrefix(n).Masked()
+		a := p.Addr().As4()
+		a[3] += byte(i)
+		return netip.PrefixFrom(netip.AddrFrom4(a), p.Bits())
+	}
+	plan.testerA[0], plan.dutA[0] = host(*netA, 1), host(*netA, 2)
+	plan.testerB[0], plan.dutB[0] = host(*netB, 1), host(*netB, 2)
+}
+
+var plan = struct{ testerA, testerB, dutA, dutB []netip.Prefix }{
+	testerA: []netip.Prefix{netip.MustParsePrefix("192.0.2.1/30"), netip.MustParsePrefix("2001:db8:a::1/64")},
+	testerB: []netip.Prefix{netip.MustParsePrefix("198.51.100.1/30"), netip.MustParsePrefix("2001:db8:b::1/64")},
+	dutA:    []netip.Prefix{netip.MustParsePrefix("192.0.2.2/30"), netip.MustParsePrefix("2001:db8:a::2/64")},
+	dutB:    []netip.Prefix{netip.MustParsePrefix("198.51.100.2/30"), netip.MustParsePrefix("2001:db8:b::2/64")},
+}
+
+func must(err error) {
+	if err != nil {
+		log.Fatal(err)
+	}
+}
+
+func hasIPv6() bool {
+	_, err := os.Stat("/proc/net/if_inet6")
+	return err == nil
+}
+
+// only keeps IPv4 prefixes when the kernel has no IPv6.
+func only(ps []netip.Prefix) []netip.Prefix {
+	if hasIPv6() {
+		return ps
+	}
+	var out []netip.Prefix
+	for _, p := range ps {
+		if p.Addr().Is4() {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func main() {
+	flag.Parse()
+	setPlan()
+	if !hasIPv6() {
+		log.Printf("このカーネルではIPv6が無効なため、IPv4だけで動作します")
+	}
+	log.SetFlags(log.Ltime | log.Lmicroseconds)
+	runtime.LockOSThread() // this goroutine moves into the DUT namespace
+
+	root, err := newNL()
+	must(err)
+	root.deleteLink(*testerA)
+	root.deleteLink(*testerB)
+	must(root.createVeth(*testerA, "dutA"))
+	must(root.createVeth(*testerB, "dutB"))
+	idx := func(n string) int { i, err := net.InterfaceByName(n); must(err); return i.Index }
+	ta, tb, da, db := idx(*testerA), idx(*testerB), idx("dutA"), idx("dutB")
+	if !*noTester {
+		for _, p := range only(plan.testerA) {
+			must(root.addAddr(ta, p))
+		}
+		for _, p := range only(plan.testerB) {
+			must(root.addAddr(tb, p))
+		}
+	}
+	must(root.up(ta))
+	must(root.up(tb))
+	macA, _ := net.InterfaceByName(*testerA)
+
+	must(syscall.Unshare(syscall.CLONE_NEWNET))
+	nsfd, err := syscall.Open(fmt.Sprintf("/proc/self/task/%d/ns/net", syscall.Gettid()), syscall.O_RDONLY, 0)
+	must(err)
+	must(root.setNS(da, nsfd))
+	must(root.setNS(db, nsfd))
+	ns, err := newNL()
+	must(err)
+	da, db = idx("dutA"), idx("dutB")
+	must(ns.up(1)) // lo
+	for _, p := range only(plan.dutA) {
+		must(ns.addAddr(da, p))
+	}
+	for _, p := range only(plan.dutB) {
+		must(ns.addAddr(db, p))
+	}
+	must(ns.up(da))
+	must(ns.up(db))
+	dutA, _ := net.InterfaceByIndex(da)
+
+	f := newFIB()
+	// sockets are created on this thread, i.e. inside the DUT namespace
+	in, err := packetSock(db)
+	must(err)
+	out, err := packetSock(da)
+	must(err)
+	listen := []string{plan.dutA[0].Addr().String()}
+	if hasIPv6() {
+		listen = append(listen, "2001:db8:a::2")
+	}
+	for _, a := range listen {
+		ln, err := net.Listen("tcp", net.JoinHostPort(a, "179"))
+		must(err)
+		go acceptLoop(ln, f)
+	}
+	go forward(in, out, dutA.HardwareAddr, macA.HardwareAddr, f)
+	log.Printf("fakedut: AS%d、テスタ側 %s（ポートA）/%s（ポートB）。FIBインストール %d 経路/秒。Ctrl-Cで終了（vethも削除されます）", *as, *testerA, *testerB, *rate)
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
+	<-sig
+	log.Printf("終了します")
+}
+
+// ---- FIB --------------------------------------------------------------------
+
+type fib struct {
+	mu        sync.RWMutex
+	routes    map[netip.Prefix]int64 // prefix -> install time (unix ns)
+	lens4     map[int]bool
+	lens6     map[int]bool
+	next      int64
+	n         int
+	installed int
+}
+
+func newFIB() *fib {
+	return &fib{routes: map[netip.Prefix]int64{}, lens4: map[int]bool{}, lens6: map[int]bool{}}
+}
+
+func (f *fib) add(p netip.Prefix) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.n++
+	if *reject > 0 && f.n%*reject == 0 {
+		return
+	}
+	now := time.Now().UnixNano() + int64(*delay)
+	at := now
+	if *rate > 0 {
+		at = max(now, f.next) + int64(time.Second)/int64(*rate)
+		f.next = at
+	}
+	f.routes[p] = at
+	if p.Addr().Is4() {
+		f.lens4[p.Bits()] = true
+	} else {
+		f.lens6[p.Bits()] = true
+	}
+}
+
+func (f *fib) del(p netip.Prefix) {
+	f.mu.Lock()
+	delete(f.routes, p)
+	f.mu.Unlock()
+}
+
+func (f *fib) lookup(a netip.Addr) bool {
+	if *deflt {
+		return true
+	}
+	now := time.Now().UnixNano()
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	lens := f.lens4
+	if a.Is6() {
+		lens = f.lens6
+	}
+	for l := range lens {
+		p, _ := a.Prefix(l)
+		if at, ok := f.routes[p]; ok && now >= at {
+			return true
+		}
+	}
+	return false
+}
+
+// ---- BGP (passive, receive only) ------------------------------------------
+
+func acceptLoop(ln net.Listener, f *fib) {
+	for {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		go peer(c, f)
+	}
+}
+
+func readMsg(c net.Conn) (byte, []byte, error) {
+	var h [19]byte
+	if _, err := io.ReadFull(c, h[:]); err != nil {
+		return 0, nil, err
+	}
+	b := make([]byte, int(binary.BigEndian.Uint16(h[16:]))-19)
+	_, err := io.ReadFull(c, b)
+	return h[18], b, err
+}
+
+func nlri(b []byte, v6 bool) []netip.Prefix {
+	var out []netip.Prefix
+	for len(b) > 0 {
+		bits := int(b[0])
+		n := (bits + 7) / 8
+		if len(b) < 1+n {
+			break
+		}
+		var a [16]byte
+		copy(a[:], b[1:1+n])
+		addr := netip.AddrFrom16(a)
+		if !v6 {
+			addr = netip.AddrFrom4([4]byte(a[:4]))
+		}
+		out = append(out, netip.PrefixFrom(addr, bits))
+		b = b[1+n:]
+	}
+	return out
+}
+
+func peer(c net.Conn, f *fib) {
+	defer c.Close()
+	log.Printf("BGP接続: %s", c.RemoteAddr())
+	typ, body, err := readMsg(c)
+	if err != nil || typ != bgp.MsgOpen {
+		log.Printf("OPENを受信できません: %v", err)
+		return
+	}
+	o, err := bgp.DecodeOpen(body)
+	if err != nil {
+		log.Print(err)
+		return
+	}
+	c.Write(bgp.EncodeOpen(uint32(*as), 90, plan.dutA[0].Addr(), []bgp.Family{bgp.IPv4Unicast, bgp.IPv6Unicast}, *extmsg))
+	c.Write(bgp.EncodeKeepalive())
+	var wmu sync.Mutex
+	go func() {
+		for range time.Tick(20 * time.Second) {
+			wmu.Lock()
+			_, err := c.Write(bgp.EncodeKeepalive())
+			wmu.Unlock()
+			if err != nil {
+				return
+			}
+		}
+	}()
+	log.Printf("BGP Established: AS%d（%s）", o.AS, c.RemoteAddr())
+	adds, dels := 0, 0
+	last := time.Now()
+	for {
+		typ, body, err := readMsg(c)
+		if err != nil {
+			log.Printf("BGP切断（%s）: 広報 %d、取り消し %d、%v", c.RemoteAddr(), adds, dels, err)
+			return
+		}
+		switch typ {
+		case bgp.MsgNotification:
+			log.Printf("NOTIFICATION受信 code=%d sub=%d（広報 %d、取り消し %d）", body[0], body[1], adds, dels)
+			return
+		case bgp.MsgUpdate:
+			wl := int(binary.BigEndian.Uint16(body))
+			for _, p := range nlri(body[2:2+wl], false) {
+				f.del(p)
+				dels++
+			}
+			rest := body[2+wl:]
+			al := int(binary.BigEndian.Uint16(rest))
+			attrs := rest[2 : 2+al]
+			for _, p := range nlri(rest[2+al:], false) {
+				f.add(p)
+				adds++
+			}
+			for len(attrs) > 3 {
+				fl, t := attrs[0], attrs[1]
+				vl, off := int(attrs[2]), 3
+				if fl&0x10 != 0 {
+					vl, off = int(binary.BigEndian.Uint16(attrs[2:])), 4
+				}
+				v := attrs[off : off+vl]
+				attrs = attrs[off+vl:]
+				switch t {
+				case 14:
+					afi := binary.BigEndian.Uint16(v)
+					nhl := int(v[3])
+					for _, p := range nlri(v[4+nhl+1:], afi == 2) {
+						f.add(p)
+						adds++
+					}
+				case 15:
+					afi := binary.BigEndian.Uint16(v)
+					for _, p := range nlri(v[3:], afi == 2) {
+						f.del(p)
+						dels++
+					}
+				}
+			}
+			if time.Since(last) > time.Second {
+				log.Printf("受信中: 広報 %d、取り消し %d", adds, dels)
+				last = time.Now()
+			}
+		}
+	}
+}
+
+// ---- forwarding -------------------------------------------------------------
+
+func packetSock(ifindex int) (int, error) {
+	fd, err := syscall.Socket(syscall.AF_PACKET, syscall.SOCK_RAW, int(htons(syscall.ETH_P_ALL)))
+	if err != nil {
+		return -1, err
+	}
+	if err := syscall.Bind(fd, &syscall.SockaddrLinklayer{Protocol: htons(syscall.ETH_P_ALL), Ifindex: ifindex}); err != nil {
+		return -1, err
+	}
+	syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_RCVBUFFORCE, 64<<20)
+	syscall.SetsockoptInt(fd, syscall.SOL_PACKET, 23 /* PACKET_IGNORE_OUTGOING */, 1)
+	return fd, nil
+}
+
+func htons(v uint16) uint16 { return v<<8 | v>>8 }
+
+func forward(in, out int, src, dst net.HardwareAddr, f *fib) {
+	buf := make([]byte, 2048)
+	fwd := 0
+	for {
+		n, _, err := syscall.Recvfrom(in, buf, 0)
+		if err != nil {
+			if err == syscall.EINTR {
+				continue
+			}
+			log.Printf("受信エラー: %v", err)
+			return
+		}
+		p := buf[:n]
+		if n < 34 {
+			continue
+		}
+		var a netip.Addr
+		switch binary.BigEndian.Uint16(p[12:]) {
+		case 0x0800:
+			if p[22] <= 1 {
+				continue
+			}
+			a = netip.AddrFrom4([4]byte(p[30:34]))
+			p[22]--
+			p[24], p[25] = 0, 0
+			var s uint32
+			for i := 14; i < 34; i += 2 {
+				s += uint32(p[i])<<8 | uint32(p[i+1])
+			}
+			for s>>16 != 0 {
+				s = s&0xffff + s>>16
+			}
+			binary.BigEndian.PutUint16(p[24:], ^uint16(s))
+		case 0x86dd:
+			if n < 54 || p[21] <= 1 {
+				continue
+			}
+			a = netip.AddrFrom16([16]byte(p[38:54]))
+			if a.IsLinkLocalUnicast() || a.IsMulticast() {
+				continue
+			}
+			p[21]--
+		default:
+			continue
+		}
+		if a.IsMulticast() || !f.lookup(a) {
+			continue
+		}
+		copy(p[0:6], dst)
+		copy(p[6:12], src)
+		if _, _, e := syscall.Syscall6(syscall.SYS_SENDTO, uintptr(out), uintptr(unsafePtr(p)), uintptr(n), 0, 0, 0); e != 0 && e != syscall.ENOBUFS {
+			log.Printf("送信エラー: %v", e)
+		}
+		fwd++
+	}
+}
