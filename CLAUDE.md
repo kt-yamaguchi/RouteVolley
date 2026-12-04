@@ -1,7 +1,7 @@
 # CLAUDE.md — RouteVolley 開発の引き継ぎメモ
 
 ルータ（DUT）のBGP経路学習性能（データプレーン収束時間）を計測するOSSツール。
-利用者向けの説明は README.md。このファイルは開発を続けるための前提・経緯・注意点。
+利用者向けの説明は README.md（日本語）と README.en.md（英語）。このファイルは開発を続けるための前提・経緯・注意点。
 
 ## 設計書
 
@@ -19,11 +19,14 @@
 
 ## 現状（2026-12-05 時点）
 
-- フェーズ1〜4を実装済み。フェーズ5（実機検証）は未着手。**Linux の実機・検証機はまだ無い**（開発は macOS の Mac mini）
+- フェーズ1〜4を実装済み。フェーズ5（実機検証）は未着手。**Linux の実機・検証機はまだ無い**
+- 開発環境: macOS の Mac mini（arm64）。Go 1.27、Node.js 26、Google Chrome あり。Docker・Linux VM は無い。Goモジュール・npm は取得できる
 - 初版は Go標準ライブラリのみで実装した（当時の環境でモジュール・npmを取得できなかったため）。
   2026-12-05 にユーザーと見直して、次のように決めた（理由は README「設計書との差分」）:
   - 差し替えた: XDPプログラムの読み込み → cilium/ebpf（asm、clang不要）、YAML → go.yaml.in/yaml/v3、WebSocket → coder/websocket、グラフ → Apache ECharts（npm＋esbuild）
   - 残した: AF_XDP 本体（slavc/xdp は機能不足）、結果一覧の meta.json 走査（SQLiteはF-17で件数が増えるときに再検討）、Web画面のフレームワークなし（Reactは画面が増えるときに再検討）
+- **Git の状態**: ライブラリ差し替え（PR #1）と README 更新・ライセンス同梱・英語版 README（PR #2）は main にマージ済み。
+  cilium/ebpf 版のXDPプログラムは Linux 機での XDPFilter テストを通さずにマージしたので、Linux 機が用意できたら最初に確認する
 - macOS でも `go vet` / `go test` が通る（probe の Linux 専用部分はビルドタグで分け、他OSでは `probe_other.go` のスタブがエラーを返す。fakedut は Linux 専用）
 - 未確認: IPv6の実試験、`testenv/setup.sh`（FRR）の実行、実機NICでの性能・ゼロコピー・マルチキュー、
   cilium/ebpf 版のXDPプログラムを実カーネルで動かすこと（`sudo go test ./internal/probe -run XDPFilter`。命令列は初版と同一なのは確認済み）
@@ -60,10 +63,15 @@ make build              # bin/routevolley, bin/probe-bench, bin/fakedut（CGO不
 go vet ./... && go test ./...
 make bench
 cd web && npm ci        # 初回のみ（TypeScript, esbuild, ECharts。node_modules はコミットしない）
-make web                # web/src や web/static を変えたら必須。web/dist もコミットする
+make web                # web/src や web/static、依存ライブラリを変えたら必須（dist/THIRD_PARTY_LICENSES.txt も作り直す）。web/dist もコミットする
 sudo RV_LO_TEST=afxdp go test ./internal/probe -run Loopback -v   # lo で AF_XDP 受信の確認（root）
 sudo bin/fakedut -rate 20000 &  sudo bin/routevolley run -c testenv/fakedut/config.yaml -t <試験設定.json>
 ```
+
+macOS で Web画面を確認する方法: `go build -o <一時ディレクトリ>/routevolley ./cmd/routevolley` して、ポートを `lo0` / `en0`、`data_dir` を一時ディレクトリにした
+システム設定で `serve` する（試験は実行できないが、画面・API・WebSocket・結果の閲覧は動く）。結果画面を見るには、`store.Analyze` / `SaveMeta` / `SaveCurve` で
+サンプル結果を書く使い捨てのプログラムを作る（リポジトリには置いていない）。スクリーンショットや操作の確認は、一時ディレクトリに `playwright-core` を入れて
+`/Applications/Google Chrome.app` を `executablePath` に指定して使う（ブラウザのダウンロードは不要）。
 
 ## 方針・約束事
 
@@ -71,6 +79,10 @@ sudo bin/fakedut -rate 20000 &  sudo bin/routevolley run -c testenv/fakedut/conf
 - 送受信のホットパス（Template.Write、Arrivals.Handle、TxQueue.Send、RxQueue.Poll）ではメモリ確保とロックを避け、ベンチマークで確認する
 - パケットの組み立て・解析、UPDATE組み立て、経路生成、累積曲線には単体テストを付ける。UPDATEは既知バイト列と照合する
 - フェーズの終わりに、動作確認手順と「実機で確認してほしい項目」を README に書く
+- README は日本語版（README.md）と英語版（README.en.md）を同じ内容に保つ。片方を変えたらもう片方も同じコミットで直す。英語版では画面の表示名などに日本語のラベルを括弧で添える（画面・メッセージは日本語のみのため）
+- 依存ライブラリの追加・差し替えはユーザーと相談して決める。バイナリは CGO なしの静的バイナリを保つ（SQLite を入れるなら modernc.org/sqlite のような純Go実装）。
+  依存を変えたら `make web` で `web/dist/THIRD_PARTY_LICENSES.txt` を作り直し、README のライセンス表も更新する
+- コミット・push・PR作成はユーザーに頼まれたときだけ。main に直接コミットせずブランチを切る。PR のマージはユーザーが行う
 - Web画面のデザイン: 落ち着いた業務ツール。ページ #edf0f3、文字 #1c2633、IPv4/全体 #1e5aa8、IPv6 #0e8173、警告 #a86a12、エラー #b42318。日本語システムフォント、数字は等幅。目立たせるのは実行画面の累積グラフだけ
 
 ## ハマりどころ
@@ -83,4 +95,7 @@ sudo bin/fakedut -rate 20000 &  sudo bin/routevolley run -c testenv/fakedut/conf
 - 送信遅延の判定は周期の1%（最低1ms）の許容あり（README の差分表参照）
 - cilium/ebpf の asm は macOS 上では Linux のヘルパー呼び出し（FnRedirectMap など）を Marshal できない。XDPプログラムのテストは Linux（root）でしか動かない
 - XDPプログラムの「ソケットが無いときの動作」は引数。本番は XDP_PASS、テストは XDP_DROP にして、振り分けに到達したかを見分ける
-- go.mod は go 1.25（cilium/ebpf v0.22 の要件）
+- go.mod は go 1.25（cilium/ebpf v0.22 の要件）。Ubuntu 24.04 の apt の Go は古い
+- Web のビルド: TypeScript 7（ネイティブ版）は型検査のみ（`noEmit`、`moduleResolution: bundler`）、出力は esbuild。`web/dist/app.js` は minify されているので差分は読めない（変更の確認は `web/src` で）
+- `npm ci` で esbuild の postinstall が allowScripts 未承認と警告されるが、プラットフォーム別のバイナリは optionalDependencies で入るのでビルドはできる
+- WebSocket は `websocket.Accept` の既定で別オリジンを拒否する。リバースプロキシ等でホスト名が変わる構成を足すときは `OriginPatterns` が必要になる

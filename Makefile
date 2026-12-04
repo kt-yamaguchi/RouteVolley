@@ -11,7 +11,8 @@ build:
 	CGO_ENABLED=0 go build -trimpath -ldflags '$(LDFLAGS)' -o bin/probe-bench ./cmd/probe-bench
 	CGO_ENABLED=0 go build -trimpath -o bin/fakedut ./testenv/fakedut
 
-# Rebuild the Web UI after editing web/src or web/static (needs TypeScript: npm i -g typescript)
+# Rebuild the Web UI after editing web/src or web/static or changing dependencies
+# (needs Node.js and Go; run `npm ci` in web/ once). Also collects third-party licenses.
 web:
 	web/build.sh
 
