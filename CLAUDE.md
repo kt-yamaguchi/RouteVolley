@@ -25,8 +25,8 @@
   2026-12-05 にユーザーと見直して、次のように決めた（理由は README「設計書との差分」）:
   - 差し替えた: XDPプログラムの読み込み → cilium/ebpf（asm、clang不要）、YAML → go.yaml.in/yaml/v3、WebSocket → coder/websocket、グラフ → Apache ECharts（npm＋esbuild）
   - 残した: AF_XDP 本体（slavc/xdp は機能不足）、結果一覧の meta.json 走査（SQLiteはF-17で件数が増えるときに再検討）、Web画面のフレームワークなし（Reactは画面が増えるときに再検討）
-- **Git の状態**: main は初版＋CLAUDE.md まで。ライブラリ差し替え・README更新・ライセンス同梱は `library-swap` ブランチにあり、
-  PR #1（https://github.com/kt-yamaguchi/RouteVolley/pull/1）としてレビュー待ち。マージはユーザーが判断する（Linux 機で XDPFilter テストを通してからが望ましい）
+- **Git の状態**: ライブラリ差し替え（PR #1）と README 更新・ライセンス同梱・英語版 README（PR #2）は main にマージ済み。
+  cilium/ebpf 版のXDPプログラムは Linux 機での XDPFilter テストを通さずにマージしたので、Linux 機が用意できたら最初に確認する
 - macOS でも `go vet` / `go test` が通る（probe の Linux 専用部分はビルドタグで分け、他OSでは `probe_other.go` のスタブがエラーを返す。fakedut は Linux 専用）
 - 未確認: IPv6の実試験、`testenv/setup.sh`（FRR）の実行、実機NICでの性能・ゼロコピー・マルチキュー、
   cilium/ebpf 版のXDPプログラムを実カーネルで動かすこと（`sudo go test ./internal/probe -run XDPFilter`。命令列は初版と同一なのは確認済み）
@@ -34,10 +34,9 @@
 
 ## 次にやること（候補）
 
-1. PR #1 のレビューとマージ（ユーザー）
-2. Linux 機が用意できたら: `sudo go test ./internal/probe -run XDPFilter`、実機で `probe-bench`（フェーズ1の完了条件）、`testenv/setup.sh` ＋ FRR での IPv4/IPv6 試験
-3. 見つかった不具合の修正（特に IPv6、マルチキューRSS、ゼロコピー周り）
-4. 拡張機能 F-13〜F-17（優先度はユーザーが決める）、Webログイン認証
+1. Linux 機が用意できたら: `sudo go test ./internal/probe -run XDPFilter`、実機で `probe-bench`（フェーズ1の完了条件）、`testenv/setup.sh` ＋ FRR での IPv4/IPv6 試験
+2. 見つかった不具合の修正（特に IPv6、マルチキューRSS、ゼロコピー周り）
+3. 拡張機能 F-13〜F-17（優先度はユーザーが決める）、Webログイン認証
 
 ## 構成
 
