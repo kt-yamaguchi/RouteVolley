@@ -60,7 +60,7 @@ make build              # bin/routevolley, bin/probe-bench, bin/fakedut（CGO不
 go vet ./... && go test ./...
 make bench
 cd web && npm ci        # 初回のみ（TypeScript, esbuild, ECharts。node_modules はコミットしない）
-make web                # web/src や web/static を変えたら必須。web/dist もコミットする
+make web                # web/src や web/static、依存ライブラリを変えたら必須（dist/THIRD_PARTY_LICENSES.txt も作り直す）。web/dist もコミットする
 sudo RV_LO_TEST=afxdp go test ./internal/probe -run Loopback -v   # lo で AF_XDP 受信の確認（root）
 sudo bin/fakedut -rate 20000 &  sudo bin/routevolley run -c testenv/fakedut/config.yaml -t <試験設定.json>
 ```

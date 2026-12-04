@@ -15,11 +15,12 @@ DUTに最大200万経路をeBGPで一気に広報し、全プレフィックス�
 - Linux（Ubuntu 24.04）上で動く Go の単一バイナリ（Web画面を埋め込み）
 - IPv4 / IPv6 ユニキャスト、eBGP、4オクテットAS、MP-BGP、Extended Message（RFC 8654）
 - プローブ送受信は AF_XDP（ゼロコピー／コピー）。使えない環境では AF_PACKET で動作
-- Web画面で設定・開始・停止・進捗（1秒ごと）・結果閲覧・過去結果の比較
+- Web画面で設定・開始・停止・進捗（1秒ごと）・結果閲覧・過去結果の比較（グラフは Apache ECharts）
 - 結果は CSV / JSON で出力
 
-> **状態**: 初版（設計書のフェーズ1〜4）。開発環境での機能確認は済んでいますが、
-> 実機NICでの性能（200万パケット/秒）と実機ルータでの検証（フェーズ5）はこれからです。
+> **状態**: 設計書のフェーズ1〜4を実装済み。初版の後、自前で実装していた部分の一部（XDPプログラムの読み込み、YAML、WebSocket、グラフ）を
+> 設計書どおりのライブラリに差し替えました。開発環境での機能確認は済んでいますが、差し替え後のXDPプログラムを実カーネルで動かすこと、
+> 実機NICでの性能（200万パケット/秒）、実機ルータでの検証（フェーズ5）はこれからです。
 > 下の「実機で確認してほしい項目」を参照してください。
 
 ## 必要なもの
@@ -30,7 +31,7 @@ DUTに最大200万経路をeBGPで一気に広報し、全プレフィックス�
 | 権限 | root（または CAP_NET_ADMIN・CAP_NET_RAW・CAP_BPF・CAP_SYS_ADMIN・CAP_NET_BIND_SERVICE） |
 | NIC | AF_XDPゼロコピー対応NIC（Intel E810/X710、NVIDIA ConnectX-5以降など）を推奨。ポートA・Bは別の物理ポート、10G以上 |
 | ハードウェア目安 | CPU 8コア以上、メモリ16GB以上 |
-| ビルド | Go 1.25 以上（Goモジュールは自動で取得）。Web画面を変更する場合のみ Node.js |
+| ビルド | Go 1.25 以上（Ubuntu 24.04 の apt の Go は古いので https://go.dev/dl/ から入れる。Goモジュールは自動で取得）。Web画面を変更する場合のみ Node.js（npm） |
 
 ## ビルドとインストール
 
@@ -40,9 +41,11 @@ sudo make install   # /usr/local/bin と /etc/routevolley/config.yaml（例）�
 ```
 
 Web画面はビルド済みのファイル（`web/dist`）をリポジトリに含めているので、Goだけでビルドできます。
-`web/src`（TypeScript）や `web/static` を変更したときは、`web` で一度 `npm ci` を実行してから `make web` で `web/dist` を作り直してください（型検査は TypeScript、まとめて1ファイルにするのは esbuild）。
+`web/src`（TypeScript）や `web/static` を変更したとき、また依存ライブラリ（Go・npm）を変えたときは、`web` で一度 `npm ci` を実行してから `make web` で `web/dist` を作り直してください。
+型検査は TypeScript、1ファイルにまとめるのは esbuild です。同時に、バイナリに含まれるサードパーティのライセンスを `web/dist/THIRD_PARTY_LICENSES.txt` に集めます。
 
-開発はmacOSでもできます。送受信（AF_XDP / AF_PACKET）とfakedutはLinux専用なので、macOSではそれ以外の部分（BGP、試験設定、結果、API、Web画面）がビルド・テストされます。
+開発は macOS でもできます。送受信（AF_XDP / AF_PACKET）と fakedut は Linux 専用なので、macOS では `go vet ./...` と `go test ./...` でそれ以外の部分（BGP、試験設定、結果、API、Web画面）を確認します（`make build` は Linux 用）。
+macOS で `routevolley serve` を起動すると、Web画面と結果の閲覧は動きます（試験の実行はできません）。
 
 systemd で動かす場合は `deploy/routevolley.service` を使います。
 
@@ -88,6 +91,7 @@ sudo routevolley serve -c /etc/routevolley/config.yaml
 ブラウザで `http://<テスタ>:8080/` を開き、「試験設定」で設定を保存し、「試験実行」で開始します。
 試験は 待機 → 準備 → BGP確立待ち → 事前チェック → 計測中 → 後処理 の順に進み、
 計測中は到達状況が1秒ごとにグラフ表示されます。終了後は「結果一覧・比較」で結果の詳細、CSV/JSONの出力、複数結果の重ね合わせができます。
+結果詳細と比較のグラフは、マウスホイールや下のスライダーで時間軸を拡大でき、右上のボタンで範囲を選んで拡大・元に戻す・PNGで保存ができます。
 
 ### 4. コマンドラインで試験する（フェーズ3）
 
@@ -191,7 +195,7 @@ cmd/routevolley/    メイン（Webサーバ＋試験エンジン、CLI実行）
 cmd/probe-bench/    フェーズ1の性能検証ツール
 internal/bgp/       BGPスピーカー（自作）、UPDATE事前組み立て
 internal/routegen/  経路生成、プローブアドレス決定、重なり検証
-internal/probe/     プローブの形式、AF_XDP / AF_PACKET 送受信、XDPプログラム、送信ペース制御、到達記録
+internal/probe/     プローブの形式、AF_XDP / AF_PACKET 送受信、XDPプログラム（cilium/ebpf）、送信ペース制御、到達記録
 internal/engine/    試験シーケンス（6状態）
 internal/store/     結果保存、指標・累積曲線の計算、CSV出力
 internal/api/       REST API、WebSocket（coder/websocket）
@@ -227,11 +231,11 @@ deploy/             設定例、systemdユニット
 
 ## 開発環境で確認したこと
 
-開発環境: Linux 6.18（仮想マシン、2 vCPU、**IPv6なし**、FRR・iproute2なし）
+初版（2026-12-04）の開発環境: Linux 6.18（仮想マシン、2 vCPU、**IPv6なし**、FRR・iproute2なし）
 
 - 単体テスト（`go test ./...`）: BGPメッセージの既知バイト列照合、20万経路のUPDATE往復、セッション確立と広報、経路生成と重なり検証、プローブのチェックサム、到達記録、YAML、結果保存・指標・累積曲線
 - ベンチマーク: 200万経路の生成 約55ms、200万経路のUPDATE組み立て 約53ms（約11MB）、プローブ1件の組み立て 約20ns、受信1件の判定 約45ns（いずれもメモリ確保なし）
-- XDPプログラムがカーネルの検証器を通り、AF_XDPの受信・送信が動作すること（loopback、veth ネイティブXDP＋コピーモード）
+- XDPプログラム（初版の手組み）がカーネルの検証器を通り、AF_XDPの受信・送信が動作すること（loopback、veth ネイティブXDP＋コピーモード）
 - fakedut を相手に IPv4 4万経路で試験が最後まで通ること（全到達、事前チェックNG、未到達の検出、経路の取り消し、Cease）
 - Web画面（ダッシュボード、試験設定、試験実行のリアルタイム表示、結果詳細、比較）とREST API・WebSocket
 
@@ -275,3 +279,15 @@ deploy/             設定例、systemdユニット
 ## ライセンス
 
 MIT License（[LICENSE](LICENSE)）
+
+バイナリには次のサードパーティのソフトウェアが含まれます。ライセンス全文と NOTICE は `web/dist/THIRD_PARTY_LICENSES.txt`（Web画面の `/THIRD_PARTY_LICENSES.txt`）にあります。
+
+| ソフトウェア | ライセンス | 用途 |
+| --- | --- | --- |
+| [cilium/ebpf](https://github.com/cilium/ebpf) | MIT | XDPプログラムの読み込み・装着 |
+| [coder/websocket](https://github.com/coder/websocket) | ISC | 進捗配信（WebSocket） |
+| [go.yaml.in/yaml/v3](https://github.com/yaml/go-yaml) | MIT / Apache-2.0 | システム設定の読み込み |
+| [golang.org/x/sys](https://pkg.go.dev/golang.org/x/sys) | BSD-3-Clause | cilium/ebpf が使用 |
+| [Apache ECharts](https://echarts.apache.org/) | Apache-2.0 | Web画面のグラフ |
+| [ZRender](https://github.com/ecomfe/zrender) | BSD-3-Clause | ECharts が使用 |
+| [tslib](https://github.com/microsoft/tslib) | 0BSD | ECharts が使用 |
