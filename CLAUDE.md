@@ -1,0 +1,80 @@
+# CLAUDE.md — RouteVolley 開発の引き継ぎメモ
+
+ルータ（DUT）のBGP経路学習性能（データプレーン収束時間）を計測するOSSツール。
+利用者向けの説明は README.md。このファイルは開発を続けるための前提・経緯・注意点。
+
+## 設計書
+
+設計書は claude.ai の Claude Doc（https://claude.ai/artifact/99uj2khaykiPHhMhTmkz9f）にあり、Claude Code からは読めない。
+要点:
+- 2ポート構成。ポートA = eBGP＋プローブ受信、ポートB = プローブ送信。プローブは常に B → DUT → A
+- 最大200万経路（IPv4+IPv6）、プローブは全プレフィックスに1秒周期で1回ずつ（周期内に均等に散らす）、UDP 7747、28バイトのペイロード（magic "BGPC"）
+- 試験は6状態: 待機 → 準備 → BGP確立待ち → 事前チェック → 計測中 → 後処理。事前チェックで既存経路（デフォルトルート等）を検出したら計測しない
+- T0 = UPDATE書き込み開始とプローブ送信開始を同時に。結果は10ms刻みの累積曲線、50/90/99/100%到達時間
+- 性能目標: 200万パケット/秒を取りこぼしなく送受信（10GbE、AF_XDPゼロコピー）
+- 開発フェーズ: 1 AF_XDP性能検証 / 2 BGP / 3 試験エンジン / 4 Web画面とAPI / 5 実機検証と拡張機能（F-13〜F-17）
+- 初版の範囲外: 拡張機能 F-13〜F-17（取り消し収束、フルルート模擬、MRT、広報レート制御、自動繰り返し）、Webログイン認証、PDF出力
+- 動作OSは Ubuntu 24.04。接続は eBGP のみ（iBGP不要）
+- 仕様に曖昧な点があれば実装前に質問する。設計書と異なる実装にした場合は理由を README「設計書との差分」に記録する
+
+## 現状（2026-12-04 時点）
+
+- フェーズ1〜4を実装済み（コミット a884245）。フェーズ5（実機検証）は未着手
+- 初版は **Go標準ライブラリのみ** で実装した（開発環境でGoモジュール・npmを取得できなかったため）。
+  go-afxdp / cilium/ebpf / SQLite / YAML / WebSocket / React・ECharts の代わりに自前実装。差分は README の表を参照。
+  ライブラリを使える環境なので、差し替えるかどうかはユーザーと相談して決める（勝手に差し替えない）
+- 未確認: IPv6の実試験（開発環境のカーネルにIPv6がなかった）、`testenv/setup.sh`（FRR）の実行、実機NICでの性能・ゼロコピー・マルチキュー
+- 確認済み: 単体テスト、lo / veth 上での AF_XDP 送受信、fakedut 相手の IPv4 4万経路の試験一式、Web画面
+
+## 次にやること（候補）
+
+1. 実機で `probe-bench`（フェーズ1の完了条件）と、`testenv/setup.sh` ＋ FRR での IPv4/IPv6 試験
+2. 見つかった不具合の修正（特に IPv6、マルチキューRSS、ゼロコピー周り）
+3. ライブラリ差し替えの要否をユーザーと決める
+4. 拡張機能 F-13〜F-17（優先度はユーザーが決める）、Webログイン認証
+
+## 構成
+
+```
+cmd/routevolley/    serve（Web＋エンジン）/ run（CLI試験）/ version
+cmd/probe-bench/    フェーズ1の性能検証ツール
+internal/bgp/       BGPスピーカー。msg.go（OPEN等）、update.go（UPDATE事前組み立て）、session.go（FSM、keepalive、WriteStream）
+internal/routegen/  経路ブロック → プレフィックス表（ID = 添字）、プローブアドレス、重なり検証
+internal/probe/     packet.go（フレームテンプレート、チェックサム差分更新）、table.go（到達記録 Arrivals）、
+                    engine.go（Sender の送信ペース制御、Receiver）、afxdp.go / ebpf.go（AF_XDP と手組みXDPプログラム）、
+                    afpacket.go（フォールバック）、neigh.go（ARP/ND解決）、driver.go（TxQueue/RxQueue の抽象化）
+internal/engine/    engine.go（状態・進捗配信・購読）、run.go（6状態の試験シーケンス）
+internal/store/     結果ディレクトリ、Analyze（指標・累積曲線）、CSV出力、プロファイル
+internal/api/       REST（Go 1.22 の ServeMux パターン）、websocket.go（RFC 6455 最小実装）
+internal/config/    システム設定（yaml.go のサブセットパーサ）、試験設定と検証（Resolve）
+web/                src（TypeScript、フレームワークなし）、static（index.html, style.css）、dist（ビルド済み、コミット対象、go:embed）
+testenv/            setup.sh（netns＋FRR）、fakedut（FRR不要のソフトウェアDUT、veth と netns を自作）
+```
+
+## コマンド
+
+```sh
+make build              # bin/routevolley, bin/probe-bench, bin/fakedut（CGO不要の静的バイナリ）
+go vet ./... && go test ./...
+make bench
+make web                # web/src や web/static を変えたら必須（tsc が必要）。web/dist もコミットする
+sudo RV_LO_TEST=afxdp go test ./internal/probe -run Loopback -v   # lo で AF_XDP 受信の確認（root）
+sudo bin/fakedut -rate 20000 &  sudo bin/routevolley run -c testenv/fakedut/config.yaml -t <試験設定.json>
+```
+
+## 方針・約束事
+
+- 画面・エラーメッセージ・ログは日本語（利用者は日本のネットワークエンジニア）。コードのコメントは英語
+- 送受信のホットパス（Template.Write、Arrivals.Handle、TxQueue.Send、RxQueue.Poll）ではメモリ確保とロックを避け、ベンチマークで確認する
+- パケットの組み立て・解析、UPDATE組み立て、経路生成、累積曲線には単体テストを付ける。UPDATEは既知バイト列と照合する
+- フェーズの終わりに、動作確認手順と「実機で確認してほしい項目」を README に書く
+- Web画面のデザイン: 落ち着いた業務ツール。ページ #edf0f3、文字 #1c2633、IPv4/全体 #1e5aa8、IPv6 #0e8173、警告 #a86a12、エラー #b42318。日本語システムフォント、数字は等幅。目立たせるのは実行画面の累積グラフだけ
+
+## ハマりどころ
+
+- 設計書の例のアドレス 192.0.2.0/30 は、環境によっては既存ネットワークと衝突する（開発環境の上流がそうだった）。fakedut は `-net-a` で変えられる
+- 単一キューのインターフェース（lo など）で、同じキューに AF_XDP の送信と受信を両方結び付けると EBUSY になる（実運用はポートA・Bが別NICなので問題ない）
+- ツールはインターフェースにアドレスを設定しない。未設定なら `ip addr add` の例を出してエラーにする
+- 起動時に既に別のXDPプログラムが付いていると装着に失敗する（`ip link set dev X xdp off`）。RouteVolley のXDPは BPF link なのでプロセス終了で自動的に外れる
+- `POST /api/tests` は本文が空・`{}`・`null` なら現在の設定で開始。検証を通った設定だけを「現在の設定」として保存する
+- 送信遅延の判定は周期の1%（最低1ms）の許容あり（README の差分表参照）
