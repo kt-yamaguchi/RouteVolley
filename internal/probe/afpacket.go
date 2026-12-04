@@ -1,3 +1,5 @@
+//go:build linux
+
 package probe
 
 import (
@@ -15,7 +17,6 @@ const (
 	packetStatistics     = 6
 	packetIgnoreOutgoing = 23
 	msgWaitForOne        = 0x10000
-	batchSize            = 64
 	frameBuf             = 2048
 )
 

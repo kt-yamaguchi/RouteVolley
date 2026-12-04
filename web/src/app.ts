@@ -522,7 +522,7 @@ async function detailView(id: string): Promise<Cleanup> {
     const draw = () => {
       const split = hasBoth && ($("#split") as HTMLInputElement).checked;
       const s = curveSeries(curve, "", C_ALL, split);
-      chart!.set(s, { ratio: ($("#ratio") as HTMLInputElement).checked });
+      chart!.set(s, { ratio: ($("#ratio") as HTMLInputElement).checked, explore: true, fileName: `routevolley-${id}` });
       $("#d-legend").innerHTML = s.map((x) => `<span style="--c:${x.color}">${esc(x.name)}</span>`).join("");
     };
     view.addEventListener("change", draw);
@@ -556,7 +556,7 @@ async function compareView(ids: string[]): Promise<Cleanup> {
     const c = curves[i];
     if (c) series.push(...curveSeries(c, m.id + (m.config.note ? ` ${m.config.note}` : ""), PALETTE[i % PALETTE.length], false));
   });
-  const draw = () => chart.set(series, { ratio: ($("#ratio") as HTMLInputElement).checked });
+  const draw = () => chart.set(series, { ratio: ($("#ratio") as HTMLInputElement).checked, explore: true, fileName: "routevolley-compare" });
   view.addEventListener("change", draw);
   draw();
   $("#c-legend").innerHTML = series.map((s) => `<span style="--c:${s.color}">${esc(s.name)}</span>`).join("");

@@ -34,53 +34,38 @@ func TestLoadSystem(t *testing.T) {
 	}
 }
 
-func TestYAMLSubset(t *testing.T) {
-	v, err := parseYAML(`
-a:
-  - 1
-  - "two # not a comment"
-  - { x: 'y', z: [1, 2, {q: r}] }
-b:
-  c: true
-  d: ~
-e:
-- name: one
-  val: 1
-- name: two
-f: "x: y"
-`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	m := v.(map[string]any)
-	a := m["a"].([]any)
-	if a[0] != int64(1) || a[1] != "two # not a comment" {
-		t.Errorf("a=%v", a)
-	}
-	if a[2].(map[string]any)["z"].([]any)[2].(map[string]any)["q"] != "r" {
-		t.Errorf("flow=%v", a[2])
-	}
-	if m["b"].(map[string]any)["c"] != true || m["b"].(map[string]any)["d"] != nil {
-		t.Errorf("b=%v", m["b"])
-	}
-	e := m["e"].([]any)
-	if len(e) != 2 || e[0].(map[string]any)["val"] != int64(1) || e[1].(map[string]any)["name"] != "two" {
-		t.Errorf("e=%v", e)
-	}
-	if m["f"] != "x: y" {
-		t.Errorf("f=%v", m["f"])
-	}
-	for _, bad := range []string{"a: [1, 2", "a: 1\n  b: 2", "a: 1\na: 2"} {
-		if _, err := parseYAML(bad); err == nil {
-			t.Errorf("want error for %q", bad)
+// The shipped example files must load as they are.
+func TestShippedSystemConfigs(t *testing.T) {
+	for _, p := range []string{"../../deploy/config.example.yaml", "../../testenv/fakedut/config.yaml"} {
+		s, err := LoadSystem(p)
+		if err != nil {
+			t.Errorf("%s: %v", p, err)
+			continue
+		}
+		if s.Ports.A.Ifname == "" || s.Ports.B.Ifname == "" || s.Web.Listen == "" {
+			t.Errorf("%s: %+v", p, s)
 		}
 	}
 }
 
-func TestUnknownKey(t *testing.T) {
+func TestYAMLErrors(t *testing.T) {
+	for _, tc := range []struct{ src, want string }{
+		{"webb:\n  listen: x\n", "webb"},                      // unknown key
+		{"ports:\n  a: { ifname: x, queuez: 1 }\n", "queuez"}, // unknown key in a flow mapping
+		{"web:\n  listen: a\nweb:\n  listen: b\n", "already"}, // duplicate key
+		{"cpu:\n  tx_cores: [1, 2\n", "line"},                 // unterminated flow sequence
+		{"cpu:\n  tx_cores: [a]\n", "line 2"},                 // wrong type, with line number
+		{"web:\n\tlisten: x\n", "2行目: インデントにタブ"},              // tab indentation
+	} {
+		var s System
+		err := UnmarshalYAML([]byte(tc.src), &s)
+		if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "設定ファイルの内容が不正です") {
+			t.Errorf("%q: err=%v, want it to mention %q", tc.src, err, tc.want)
+		}
+	}
 	var s System
-	if err := UnmarshalYAML([]byte("webb:\n  listen: x\n"), &s); err == nil || !strings.Contains(err.Error(), "webb") {
-		t.Fatalf("err=%v", err)
+	if err := UnmarshalYAML(nil, &s); err != nil {
+		t.Errorf("empty file: %v", err)
 	}
 }
 

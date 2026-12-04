@@ -1,3 +1,5 @@
+//go:build linux
+
 // Command fakedut is a minimal software "DUT" for trying RouteVolley without
 // a router or FRRouting. It creates two veth pairs, moves the DUT ends into a
 // private network namespace, speaks passive eBGP there, and forwards probe

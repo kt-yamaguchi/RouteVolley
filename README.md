@@ -30,7 +30,7 @@ DUTに最大200万経路をeBGPで一気に広報し、全プレフィックス�
 | 権限 | root（または CAP_NET_ADMIN・CAP_NET_RAW・CAP_BPF・CAP_SYS_ADMIN・CAP_NET_BIND_SERVICE） |
 | NIC | AF_XDPゼロコピー対応NIC（Intel E810/X710、NVIDIA ConnectX-5以降など）を推奨。ポートA・Bは別の物理ポート、10G以上 |
 | ハードウェア目安 | CPU 8コア以上、メモリ16GB以上 |
-| ビルド | Go 1.24 以上（外部ライブラリは不要）。Web画面を変更する場合のみ TypeScript |
+| ビルド | Go 1.25 以上（Goモジュールは自動で取得）。Web画面を変更する場合のみ Node.js |
 
 ## ビルドとインストール
 
@@ -40,7 +40,9 @@ sudo make install   # /usr/local/bin と /etc/routevolley/config.yaml（例）�
 ```
 
 Web画面はビルド済みのファイル（`web/dist`）をリポジトリに含めているので、Goだけでビルドできます。
-`web/src`（TypeScript）や `web/static` を変更したときは `make web`（`tsc` が必要）で `web/dist` を作り直してください。
+`web/src`（TypeScript）や `web/static` を変更したときは、`web` で一度 `npm ci` を実行してから `make web` で `web/dist` を作り直してください（型検査は TypeScript、まとめて1ファイルにするのは esbuild）。
+
+開発はmacOSでもできます。送受信（AF_XDP / AF_PACKET）とfakedutはLinux専用なので、macOSではそれ以外の部分（BGP、試験設定、結果、API、Web画面）がビルド・テストされます。
 
 systemd で動かす場合は `deploy/routevolley.service` を使います。
 
@@ -192,9 +194,9 @@ internal/routegen/  経路生成、プローブアドレス決定、重なり検
 internal/probe/     プローブの形式、AF_XDP / AF_PACKET 送受信、XDPプログラム、送信ペース制御、到達記録
 internal/engine/    試験シーケンス（6状態）
 internal/store/     結果保存、指標・累積曲線の計算、CSV出力
-internal/api/       REST API、WebSocket
-internal/config/    システム設定（YAML）・試験設定
-web/                Web画面（src: TypeScript、static: HTML/CSS、dist: ビルド済み）
+internal/api/       REST API、WebSocket（coder/websocket）
+internal/config/    システム設定（YAML、go.yaml.in/yaml/v3）・試験設定
+web/                Web画面（src: TypeScript、static: HTML/CSS、dist: ビルド済み）。グラフは Apache ECharts
 testenv/            簡易テスト環境（netns＋FRR、fakedut）
 deploy/             設定例、systemdユニット
 ```
@@ -204,17 +206,16 @@ deploy/             設定例、systemdユニット
 ## 設計書との差分
 
 設計書（14章「本書と異なる実装にした場合は理由を記録する」）に従い、異なる点を記録します。
-主な理由は、**開発環境でGoモジュールとnpmパッケージを取得できなかった**ことです。その結果、外部ライブラリなしで動くように実装しています。
-ライブラリを使える環境になれば、下の該当箇所は差し替えられます。
+初版は、開発環境でGoモジュールとnpmパッケージを取得できなかったため、すべて標準ライブラリで実装しました。
+その後、ライブラリを使える環境で見直し、XDPプログラムの読み込み、YAML、WebSocket、グラフは設計書どおりライブラリに差し替えました。
+次の表は、差し替えずに残した部分と、その他の差分です。
 
-| 項目 | 設計書 | 初版の実装 | 理由・補足 |
+| 項目 | 設計書 | 実装 | 理由・補足 |
 | --- | --- | --- | --- |
-| AF_XDP | go-afxdp | `internal/probe/afxdp.go` でカーネルABI（if_xdp.h）を直接使用 | ライブラリ取得不可。UMEM・4リング・need_wakeup・統計を実装 |
-| XDPプログラム | cilium/ebpf で読み込み | eBPF命令を Go で組み立て（`ebpf.go`）、bpf(2) で読み込み、BPF link で装着 | 同上。プロセス終了時に自動で外れる |
-| 結果一覧 | SQLite（results.db） | 各試験の meta.json を走査して一覧を作る | SQLiteドライバ取得不可。数百件程度なら十分速い |
-| システム設定 | YAML | YAMLのサブセット（マップ、リスト、フロー記法、コメント）を自前で解析 | YAMLライブラリ取得不可。設計書の設定例はそのまま読める |
-| WebSocket | （ライブラリ想定） | RFC 6455 の最小実装（サーバ→テキスト、ping/close対応） | ライブラリ取得不可 |
-| Web画面 | TypeScript＋React＋Apache ECharts | TypeScript（フレームワークなし）＋自作のCanvasグラフ | npm取得不可（TypeScriptコンパイラのみ利用可能）。曲線は10ms刻みに集約済みのデータを描画 |
+| AF_XDP | go-afxdp | `internal/probe/afxdp.go` でカーネルABI（if_xdp.h）を直接使用 | 見直しの結果、自前の実装を残した。候補の slavc/xdp（asavie/xdp の後継）は need_wakeup に対応しておらず、bind フラグをパッケージ全体の変数で切り替えるため、ゼロコピー→コピーの段階的なフォールバックやキューごとの設定ができない。依存する cilium/ebpf も古い（v0.4.0） |
+| XDPプログラム | cilium/ebpf で読み込み | cilium/ebpf（`asm` パッケージで命令を組み立て、clang不要）。BPF link で装着 | 設計書どおり。命令列は初版の手組みと同一であることを確認済み。`BPF_PROG_TEST_RUN` による単体テスト（root）あり |
+| 結果一覧 | SQLite（results.db） | 各試験の meta.json を走査して一覧を作る | 見直しの結果、残した。数百件程度なら十分速く、DBとファイルの二重管理を避けられる。自動繰り返し（F-17）で件数が大きく増えるときに再検討する |
+| Web画面 | TypeScript＋React＋Apache ECharts | TypeScript（フレームワークなし）＋Apache ECharts | ECharts は設計書どおり（拡大・ツールチップ・比較の重ね描き・PNG保存）。React は現在の画面規模では利点が小さいため見送り。拡張機能で画面が増えるときに再検討する |
 | 送受信方式 | AF_XDP | AF_XDP に加え、AF_PACKET（フォールバック）を追加 | AF_XDPが使えない環境でも機能確認できるように。性能目標は満たさない（警告を記録） |
 | 時刻源 | CLOCK_MONOTONIC | Goのモノトニック時計（CLOCK_MONOTONIC）のプロセス起動時からの経過ns | 全イベントを同じ時刻源で記録する点は同じ。tx_time_ns もこの値 |
 | 宛先からの逆引き | ペイロード破損時の照合用 | prefix_id が指すプレフィックスのプローブアドレスと宛先が一致するかを照合し、不一致は「不正」として数える | 200万件の逆引き表を持たずに同じ目的を果たす |
@@ -234,10 +235,19 @@ deploy/             設定例、systemdユニット
 - fakedut を相手に IPv4 4万経路で試験が最後まで通ること（全到達、事前チェックNG、未到達の検出、経路の取り消し、Cease）
 - Web画面（ダッシュボード、試験設定、試験実行のリアルタイム表示、結果詳細、比較）とREST API・WebSocket
 
+ライブラリ差し替え（2026-12-05、macOS。Linux機なし）で確認したこと:
+
+- `go vet ./...` が Linux（amd64・arm64）と macOS で通ること。macOS で `go test ./...` が通ること
+- XDPプログラム: cilium/ebpf で組み立てた命令列が、初版の手組み（カーネルの検証器を通過済み）とバイト単位で同一であること（UDPポート 7747・1・65535）
+- YAML: 同梱の設定例2つが読めること。未知のキー、重複キー、型の誤り（行番号付き）、タブのインデントがエラーになること
+- WebSocket: 最初に状態が届くこと、別オリジンのページからの接続が拒否されること（403）、ブラウザから接続できること
+- ECharts: 結果詳細・比較・試験実行の各グラフ、ツールチップ、ホイールでの拡大、件数/割合の切り替えで拡大範囲が保たれること（Chrome）
+
 ## 実機で確認してほしい項目
 
 ### フェーズ1（AF_XDP性能）
 
+- [ ] `sudo go test ./internal/probe -run XDPFilter -v` が通るか（XDPプログラムをカーネル内で実行し、プローブだけが AF_XDP に振り分けられることを確認する。cilium/ebpf への差し替え後は実機で未実行）
 - [ ] `probe-bench` で IPv4・IPv6 それぞれ 200万パケット/秒を60秒間、取りこぼしなく送受信できるか（V-01）
 - [ ] 表示される受信・送信のモードが `zerocopy/native` になっているか（なっていなければ NIC ドライバと `xdp_mode` を確認）
 - [ ] `-tx-cores` / `-rx-cores` とワーカー数の組み合わせで、送信が遅れた周期が0になるか
@@ -259,6 +269,7 @@ deploy/             設定例、systemdユニット
 ### フェーズ4（Web画面）
 
 - [ ] ブラウザだけで設定から結果比較まで完結するか
+- [ ] 200万経路・長いタイムアウトの結果で、ECharts のグラフ（拡大・ツールチップ・PNG保存）が滑らかに動くか
 - [ ] 200万経路の試験で、結果詳細の表示とプレフィックス別CSV出力が実用的な時間で終わるか
 
 ## ライセンス
