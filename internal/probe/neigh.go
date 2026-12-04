@@ -1,3 +1,5 @@
+//go:build linux
+
 package probe
 
 import (
@@ -131,19 +133,4 @@ func lookupNetlink(ifindex int, gw netip.Addr) (net.HardwareAddr, bool) {
 		}
 	}
 	return nil, false
-}
-
-// InterfaceHasAddr reports whether ifname has address a configured.
-func InterfaceHasAddr(ifname string, a netip.Addr) bool {
-	ifi, err := net.InterfaceByName(ifname)
-	if err != nil {
-		return false
-	}
-	addrs, _ := ifi.Addrs()
-	for _, x := range addrs {
-		if p, err := netip.ParsePrefix(x.String()); err == nil && p.Addr().Unmap() == a.Unmap() {
-			return true
-		}
-	}
-	return false
 }

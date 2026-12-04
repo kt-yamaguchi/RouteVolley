@@ -1,0 +1,72 @@
+//go:build linux
+
+package probe
+
+import (
+	"errors"
+	"net/netip"
+	"os"
+	"testing"
+
+	"github.com/cilium/ebpf"
+)
+
+// TestXDPFilter runs the XDP program in the kernel (BPF_PROG_TEST_RUN) on
+// probe and non-probe frames. The map is left empty and the "no socket"
+// action is XDP_DROP, so XDP_DROP means the frame reached bpf_redirect_map
+// and XDP_PASS means it was handed to the kernel. Needs root.
+func TestXDPFilter(t *testing.T) {
+	f, err := loadXDPFilter(4, 7747, xdpDrop)
+	if errors.Is(err, os.ErrPermission) || errors.Is(err, ebpf.ErrNotSupported) {
+		t.Skipf("needs root and BPF support: %v", err)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+
+	tb := table(t)
+	t4, t6 := templates(t, 1, 0)
+	probe := func(tpl *Template, i int) []byte {
+		var d [16]byte
+		ProbeDst(&tb.Prefixes[i], &d)
+		b := make([]byte, 128)
+		return b[:tpl.Write(b, &d, uint32(i), 0, 0)]
+	}
+	v6 := tb.Len() - 1
+	mod := func(b []byte, off int, v byte) []byte {
+		c := append([]byte(nil), b...)
+		c[off] = v
+		return c
+	}
+	p4, p6 := probe(t4, 0), probe(t6, v6)
+	otherPort, _ := NewTemplate(TemplateConfig{SrcMAC: macB, DstMAC: macA, Src: netip.MustParseAddr("198.51.100.1"),
+		SrcPort: 7747, DstPort: 7748, TestID: 1})
+
+	for _, tc := range []struct {
+		name  string
+		frame []byte
+		want  uint32
+	}{
+		{"IPv4 probe", p4, xdpDrop},
+		{"IPv6 probe", p6, xdpDrop},
+		{"IPv4 other UDP port", probe(otherPort, 0), xdpPass},
+		{"IPv4 bad magic", mod(p4, payloadOffV4, 'X'), xdpPass},
+		{"IPv6 bad magic", mod(p6, payloadOffV6, 'X'), xdpPass},
+		{"IPv4 TCP", mod(p4, EthLen+9, 6), xdpPass},
+		{"IPv6 TCP", mod(p6, EthLen+6, 6), xdpPass},
+		{"IPv4 with options", mod(p4, EthLen, 0x46), xdpPass},
+		{"ARP", mod(p4, 13, 0x06), xdpPass},
+		{"IPv4 truncated", p4[:payloadOffV4+3], xdpPass},
+		{"IPv6 truncated", p6[:payloadOffV6+3], xdpPass},
+		{"Ethernet header only", p4[:EthLen], xdpPass},
+	} {
+		got, err := f.prog.Run(&ebpf.RunOptions{Data: tc.frame})
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if got != tc.want {
+			t.Errorf("%s: action %d, want %d", tc.name, got, tc.want)
+		}
+	}
+}

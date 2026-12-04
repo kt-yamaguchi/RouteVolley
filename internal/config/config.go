@@ -18,26 +18,26 @@ import (
 
 // Port is the system configuration of one tester port.
 type Port struct {
-	Ifname  string `json:"ifname"`
-	Driver  string `json:"driver,omitempty"`   // auto (default) / afxdp / afpacket
-	XDPMode string `json:"xdp_mode,omitempty"` // auto (default) / zerocopy / copy / generic
-	Queues  int    `json:"queues,omitempty"`   // 0 = all queues (RX) / one per TX core (TX)
+	Ifname  string `json:"ifname" yaml:"ifname"`
+	Driver  string `json:"driver,omitempty" yaml:"driver"`     // auto (default) / afxdp / afpacket
+	XDPMode string `json:"xdp_mode,omitempty" yaml:"xdp_mode"` // auto (default) / zerocopy / copy / generic
+	Queues  int    `json:"queues,omitempty" yaml:"queues"`     // 0 = all queues (RX) / one per TX core (TX)
 }
 
 // System is the system configuration (/etc/routevolley/config.yaml).
 type System struct {
 	Web struct {
-		Listen string `json:"listen"`
-	} `json:"web"`
-	DataDir string `json:"data_dir"`
+		Listen string `json:"listen" yaml:"listen"`
+	} `json:"web" yaml:"web"`
+	DataDir string `json:"data_dir" yaml:"data_dir"`
 	Ports   struct {
-		A Port `json:"a"`
-		B Port `json:"b"`
-	} `json:"ports"`
+		A Port `json:"a" yaml:"a"`
+		B Port `json:"b" yaml:"b"`
+	} `json:"ports" yaml:"ports"`
 	CPU struct {
-		TxCores []int `json:"tx_cores"`
-		RxCores []int `json:"rx_cores"`
-	} `json:"cpu"`
+		TxCores []int `json:"tx_cores" yaml:"tx_cores"`
+		RxCores []int `json:"rx_cores" yaml:"rx_cores"`
+	} `json:"cpu" yaml:"cpu"`
 }
 
 // LoadSystem reads and validates a system configuration file.

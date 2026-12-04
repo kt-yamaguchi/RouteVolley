@@ -157,20 +157,6 @@ func TestArrivals(t *testing.T) {
 	}
 }
 
-func TestXDPProgramAssembles(t *testing.T) {
-	code, err := probeXDPProgram(3, 7747)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(code)%8 != 0 || len(code)/8 < 30 {
-		t.Fatalf("program length %d", len(code))
-	}
-	// last two instructions: r0 = XDP_PASS; exit
-	if code[len(code)-8] != 0x95 || code[len(code)-16] != 0xb7 {
-		t.Errorf("tail %x", code[len(code)-16:])
-	}
-}
-
 func BenchmarkTemplateWriteV6(b *testing.B) {
 	_, t6 := templates(b, 1, 0)
 	dst := netip.MustParseAddr("2001:db8:100::1").As16()

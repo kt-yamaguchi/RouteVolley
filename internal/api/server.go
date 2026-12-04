@@ -3,6 +3,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/coder/websocket"
 	"github.com/kt-yamaguchi/routevolley/internal/config"
 	"github.com/kt-yamaguchi/routevolley/internal/engine"
 	"github.com/kt-yamaguchi/routevolley/internal/routegen"
@@ -416,38 +418,46 @@ func (s *Server) export(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// ws pushes engine messages (status, progress, events) to the browser. The
+// client never sends data; CloseRead answers pings and notices the close.
+// websocket.Accept rejects cross-origin requests by default.
 func (s *Server) ws(w http.ResponseWriter, r *http.Request) {
-	c, err := upgrade(w, r)
+	c, err := websocket.Accept(w, r, nil)
 	if err != nil {
 		return
 	}
-	defer c.Close()
+	defer c.CloseNow()
+	ctx := c.CloseRead(r.Context())
 	ch, cancel := s.eng.Subscribe()
 	defer cancel()
 	send := func(v any) error {
 		b, _ := json.Marshal(v)
-		return c.WriteText(b)
+		wctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		return c.Write(wctx, websocket.MessageText, b)
 	}
 	if err := send(engine.Message{Type: "status", Data: s.eng.Status()}); err != nil {
 		return
 	}
-	gone := make(chan struct{})
-	go func() { c.readLoop(); close(gone) }()
 	ping := time.NewTicker(30 * time.Second)
 	defer ping.Stop()
 	for {
 		select {
-		case <-gone:
+		case <-ctx.Done():
 			return
 		case m, ok := <-ch:
 			if !ok {
+				c.Close(websocket.StatusGoingAway, "")
 				return
 			}
 			if err := send(m); err != nil {
 				return
 			}
 		case <-ping.C:
-			if err := c.writeFrame(0x9, nil); err != nil {
+			pctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			err := c.Ping(pctx)
+			cancel()
+			if err != nil {
 				return
 			}
 		}

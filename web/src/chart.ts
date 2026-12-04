@@ -1,5 +1,12 @@
-// A small canvas line chart for cumulative arrival curves.
-// (Apache ECharts could not be bundled in this version; see README.)
+// Cumulative arrival curves drawn with Apache ECharts (only the parts used
+// are bundled: line series, grid, tooltip, zoom, toolbox, aria).
+
+import * as echarts from "echarts/core";
+import { LineChart as ELine } from "echarts/charts";
+import { AriaComponent, DataZoomComponent, GraphicComponent, GridComponent, ToolboxComponent, TooltipComponent } from "echarts/components";
+import { CanvasRenderer } from "echarts/renderers";
+
+echarts.use([ELine, AriaComponent, DataZoomComponent, GraphicComponent, GridComponent, ToolboxComponent, TooltipComponent, CanvasRenderer]);
 
 export interface Series {
   name: string;
@@ -14,14 +21,10 @@ export interface ChartOptions {
   ratio: boolean; // y axis as % of total
   xMaxMs?: number;
   emptyText?: string;
-}
-
-function niceStep(range: number, target: number): number {
-  const raw = range / target;
-  const mag = Math.pow(10, Math.floor(Math.log10(raw)));
-  const n = raw / mag;
-  const step = n < 1.5 ? 1 : n < 3 ? 2 : n < 7 ? 5 : 10;
-  return step * mag;
+  // Zoom (wheel / drag on the plot), reset and PNG export. For finished
+  // results; the live chart redraws every second and stays plain.
+  explore?: boolean;
+  fileName?: string; // PNG file name without extension
 }
 
 export function fmtInt(n: number): string {
@@ -33,130 +36,113 @@ export function fmtSec(ms: number): string {
   return s >= 100 ? s.toFixed(0) + "秒" : s >= 10 ? s.toFixed(1) + "秒" : s.toFixed(2) + "秒";
 }
 
-export class LineChart {
-  private canvas: HTMLCanvasElement;
-  private tip: HTMLDivElement;
-  private series: Series[] = [];
-  private opt: ChartOptions = { ratio: false };
-  private plot = { l: 0, t: 0, w: 0, h: 0, xMax: 1, yMax: 1 };
-  private ro: ResizeObserver;
+// Value of a cumulative series at time ms (last point at or before ms).
+function valueAt(s: Series, ms: number): number {
+  let lo = 0, hi = s.xs.length - 1, idx = -1;
+  while (lo <= hi) { const m = (lo + hi) >> 1; if (s.xs[m] <= ms) { idx = m; lo = m + 1; } else hi = m - 1; }
+  return idx >= 0 ? s.ys[idx] : 0;
+}
 
-  constructor(private host: HTMLElement) {
+export class LineChart {
+  private ec: echarts.ECharts;
+  private ro: ResizeObserver;
+  private series: Series[] = [];
+  private zoomKey = "";
+
+  constructor(host: HTMLElement) {
     host.classList.add("curve-wrap");
-    this.canvas = document.createElement("canvas");
-    this.canvas.setAttribute("role", "img");
-    this.tip = document.createElement("div");
-    this.tip.className = "chart-tip";
-    host.append(this.canvas, this.tip);
-    this.ro = new ResizeObserver(() => this.draw());
-    this.ro.observe(this.canvas);
-    this.canvas.addEventListener("mousemove", (e) => this.hover(e));
-    this.canvas.addEventListener("mouseleave", () => { this.tip.style.display = "none"; this.draw(); });
+    host.setAttribute("role", "img");
+    this.ec = echarts.init(host, undefined, { renderer: "canvas" });
+    this.ro = new ResizeObserver(() => this.ec.resize());
+    this.ro.observe(host);
   }
 
   set(series: Series[], opt: ChartOptions) {
     this.series = series;
-    this.opt = opt;
-    const label = series.map((s) => s.name).join("、");
-    this.canvas.setAttribute("aria-label", `到達済みプレフィックス数の累積グラフ（${label}）`);
-    this.draw();
-  }
-
-  destroy() { this.ro.disconnect(); }
-
-  private yVal(s: Series, i: number): number {
-    return this.opt.ratio ? (s.total > 0 ? (100 * s.ys[i]) / s.total : 0) : s.ys[i];
-  }
-
-  draw(cursorX?: number) {
-    const c = this.canvas;
-    const dpr = window.devicePixelRatio || 1;
-    const W = c.clientWidth, H = c.clientHeight;
-    if (W === 0) return;
-    c.width = W * dpr; c.height = H * dpr;
-    const g = c.getContext("2d")!;
-    g.setTransform(dpr, 0, 0, dpr, 0, 0);
-    g.clearRect(0, 0, W, H);
     const css = getComputedStyle(document.documentElement);
-    const ink2 = css.getPropertyValue("--ink-2").trim() || "#4a5666";
-    const line = css.getPropertyValue("--line-2").trim() || "#e6eaee";
-    g.font = "12px " + css.fontFamily;
+    const v = (name: string, fb: string) => css.getPropertyValue(name).trim() || fb;
+    const ink = v("--ink", "#1c2633"), ink2 = v("--ink-2", "#4a5666"), line2 = v("--line-2", "#e6eaee");
+    const font = css.fontFamily;
+    const label = series.map((s) => s.name).join("、");
+    const hasData = series.some((s) => s.xs.length > 0);
+    const yOf = (s: Series, y: number) => (opt.ratio ? (s.total > 0 ? (100 * y) / s.total : 0) : y);
+    let yMax = 0;
+    for (const s of series) yMax = Math.max(yMax, opt.ratio ? 100 : s.total || Math.max(...s.ys, 0));
 
-    let xMax = this.opt.xMaxMs ?? 0, yMax = 0;
-    for (const s of this.series) {
-      if (s.xs.length) xMax = Math.max(xMax, s.xs[s.xs.length - 1]);
-      yMax = Math.max(yMax, this.opt.ratio ? 100 : s.total || Math.max(...s.ys, 0));
-    }
-    if (xMax <= 0) xMax = 1000;
-    if (yMax <= 0) yMax = 1;
-    const yLabelW = this.opt.ratio ? 44 : Math.max(44, g.measureText(fmtInt(yMax)).width + 14);
-    const p = { l: yLabelW, t: 12, w: W - yLabelW - 16, h: H - 12 - 34, xMax, yMax };
-    this.plot = p;
-
-    // grid + axes
-    const xStep = niceStep(xMax, 8), yStep = niceStep(yMax, 5);
-    g.strokeStyle = line; g.fillStyle = ink2; g.lineWidth = 1;
-    g.textAlign = "right"; g.textBaseline = "middle";
-    for (let y = 0; y <= yMax + 1e-9; y += yStep) {
-      const py = p.t + p.h - (y / yMax) * p.h;
-      g.beginPath(); g.moveTo(p.l, Math.round(py) + .5); g.lineTo(p.l + p.w, Math.round(py) + .5); g.stroke();
-      g.fillText(this.opt.ratio ? y.toFixed(0) + "%" : fmtInt(y), p.l - 6, py);
-    }
-    g.textAlign = "center"; g.textBaseline = "top";
-    for (let x = 0; x <= xMax + 1e-9; x += xStep) {
-      const px = p.l + (x / xMax) * p.w;
-      g.beginPath(); g.moveTo(Math.round(px) + .5, p.t); g.lineTo(Math.round(px) + .5, p.t + p.h); g.stroke();
-      g.fillText(fmtSec(x), px, p.t + p.h + 6);
-    }
-    g.textAlign = "right";
-    g.fillText("T0からの経過時間", p.l + p.w, p.t + p.h + 20);
-
-    if (!this.series.some((s) => s.xs.length > 0)) {
-      g.textAlign = "center"; g.textBaseline = "middle";
-      g.fillText(this.opt.emptyText ?? "データがありません", p.l + p.w / 2, p.t + p.h / 2);
-      return;
-    }
-    // series as step lines (cumulative counts)
-    for (const s of this.series) {
-      if (!s.xs.length) continue;
-      g.strokeStyle = s.color; g.lineWidth = 2; g.setLineDash(s.dash ?? []);
-      g.beginPath();
-      let prevY = p.t + p.h;
-      g.moveTo(p.l, prevY);
-      for (let i = 0; i < s.xs.length; i++) {
-        const px = p.l + (s.xs[i] / xMax) * p.w;
-        const py = p.t + p.h - (this.yVal(s, i) / yMax) * p.h;
-        g.lineTo(px, prevY); g.lineTo(px, py); prevY = py;
-      }
-      g.stroke();
-      g.setLineDash([]);
-    }
-    if (cursorX !== undefined) {
-      g.strokeStyle = ink2; g.lineWidth = 1; g.setLineDash([3, 3]);
-      g.beginPath(); g.moveTo(cursorX + .5, p.t); g.lineTo(cursorX + .5, p.t + p.h); g.stroke(); g.setLineDash([]);
-    }
+    const option: echarts.EChartsCoreOption = {
+      animation: false,
+      textStyle: { fontFamily: font, color: ink2 },
+      aria: { enabled: true, label: { description: `到達済みプレフィックス数の累積グラフ（${label || "データなし"}）` } },
+      grid: { left: 12, right: 20, top: opt.explore ? 36 : 14, bottom: opt.explore ? 64 : 30, containLabel: true },
+      xAxis: {
+        type: "value", min: 0, max: hasData ? (opt.xMaxMs ?? "dataMax") : (opt.xMaxMs ?? 1000),
+        name: "T0からの経過時間", nameLocation: "end", nameGap: 8,
+        nameTextStyle: { color: ink2, align: "right", verticalAlign: "top", padding: [22, 0, 0, 0] },
+        axisLabel: { color: ink2, formatter: (x: number) => fmtSec(x), hideOverlap: true },
+        axisLine: { lineStyle: { color: line2 } }, axisTick: { show: false },
+        splitLine: { show: true, lineStyle: { color: line2 } },
+      },
+      yAxis: {
+        type: "value", min: 0, max: opt.ratio ? 100 : Math.max(yMax, 1),
+        axisLabel: { color: ink2, formatter: (y: number) => (opt.ratio ? y.toFixed(0) + "%" : fmtInt(y)) },
+        axisLine: { show: false }, axisTick: { show: false },
+        splitLine: { lineStyle: { color: line2 } },
+      },
+      tooltip: {
+        show: hasData, trigger: "axis",
+        axisPointer: { type: "line", snap: false, lineStyle: { color: ink2, type: [3, 3] } },
+        backgroundColor: ink, borderWidth: 0, padding: [6, 9],
+        textStyle: { color: "#fff", fontSize: 12, fontFamily: font },
+        formatter: (ps: unknown) => {
+          const p = (Array.isArray(ps) ? ps[0] : ps) as { axisValue?: number } | undefined;
+          const ms = p?.axisValue ?? 0;
+          const rows = [`<div style="opacity:.75">T0+${fmtSec(ms)}</div>`];
+          for (const s of this.series) {
+            const y = valueAt(s, ms);
+            const pct = s.total ? ` (${((100 * y) / s.total).toFixed(1)}%)` : "";
+            rows.push(`<div><span style="display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:6px;background:${s.color}"></span>${escapeHTML(s.name)}: ${fmtInt(y)}${pct}</div>`);
+          }
+          return rows.join("");
+        },
+      },
+      toolbox: opt.explore ? {
+        right: 8, top: 0, itemSize: 15,
+        iconStyle: { borderColor: ink2 },
+        feature: {
+          dataZoom: { yAxisIndex: "none", title: { zoom: "範囲を選んで拡大", back: "拡大を1段戻す" } },
+          restore: { title: "元の表示に戻す" },
+          saveAsImage: { title: "PNGで保存", name: opt.fileName ?? "routevolley-curve", pixelRatio: 2, backgroundColor: "#fff" },
+        },
+      } : { show: false },
+      dataZoom: opt.explore ? [
+        { type: "inside", xAxisIndex: 0, filterMode: "none" },
+        { type: "slider", xAxisIndex: 0, filterMode: "none", height: 18, bottom: 8, borderColor: line2,
+          labelFormatter: (x: number) => fmtSec(x), textStyle: { color: ink2 } },
+      ] : [],
+      graphic: hasData ? [] : [{
+        type: "text", left: "center", top: "middle",
+        style: { text: opt.emptyText ?? "データがありません", fill: ink2, font: `14px ${font}` },
+      }],
+      series: series.map((s) => ({
+        type: "line", name: s.name, step: "end", showSymbol: false, silent: true,
+        color: s.color, lineStyle: { width: 2, color: s.color, type: s.dash && s.dash.length ? s.dash : "solid" },
+        data: s.xs.map((x, i) => [x, yOf(s, s.ys[i])]),
+      })),
+    };
+    // Keep the user's zoom when only the y scale (ratio/count) changes;
+    // a different set of series starts unzoomed.
+    const key = series.map((s) => s.name).join("\n");
+    const keepZoom = opt.explore && key === this.zoomKey;
+    this.zoomKey = key;
+    this.ec.setOption(option, { notMerge: !keepZoom, replaceMerge: keepZoom ? ["series", "graphic"] : undefined });
   }
 
-  private hover(e: MouseEvent) {
-    const r = this.canvas.getBoundingClientRect();
-    const x = e.clientX - r.left;
-    const p = this.plot;
-    if (x < p.l || x > p.l + p.w || !this.series.length) { this.tip.style.display = "none"; this.draw(); return; }
-    const ms = ((x - p.l) / p.w) * p.xMax;
-    const lines = [`T0+${fmtSec(ms)}`];
-    for (const s of this.series) {
-      let lo = 0, hi = s.xs.length - 1, idx = -1;
-      while (lo <= hi) { const m = (lo + hi) >> 1; if (s.xs[m] <= ms) { idx = m; lo = m + 1; } else hi = m - 1; }
-      const v = idx >= 0 ? s.ys[idx] : 0;
-      const pct = s.total ? ` (${((100 * v) / s.total).toFixed(1)}%)` : "";
-      lines.push(`${s.name}: ${fmtInt(v)}${pct}`);
-    }
-    this.tip.textContent = "";
-    lines.forEach((l, i) => { const d = document.createElement("div"); d.textContent = l; if (i === 0) d.style.opacity = ".75"; this.tip.append(d); });
-    this.tip.style.display = "block";
-    const left = x + 14 + this.tip.offsetWidth > r.width ? x - this.tip.offsetWidth - 14 : x + 14;
-    this.tip.style.left = left + "px";
-    this.tip.style.top = (e.clientY - r.top + 10) + "px";
-    this.draw(x);
+  destroy() {
+    this.ro.disconnect();
+    this.ec.dispose();
   }
+}
+
+function escapeHTML(s: string): string {
+  return s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]!));
 }

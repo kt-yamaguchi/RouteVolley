@@ -1,0 +1,16 @@
+{
+  "name": "routevolley-web",
+  "private": true,
+  "description": "RouteVolley Web UI (built into web/dist and embedded in the Go binary)",
+  "type": "module",
+  "scripts": {
+    "build": "./build.sh"
+  },
+  "dependencies": {
+    "echarts": "6.1.0"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "typescript": "7.0.2"
+  }
+}

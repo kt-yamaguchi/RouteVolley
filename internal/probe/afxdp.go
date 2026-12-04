@@ -1,3 +1,5 @@
+//go:build linux
+
 package probe
 
 import (
@@ -8,6 +10,8 @@ import (
 	"syscall"
 	"time"
 	"unsafe"
+
+	"github.com/cilium/ebpf/link"
 )
 
 // AF_XDP backend implemented directly on the kernel ABI (linux/if_xdp.h).
@@ -370,9 +374,8 @@ type xdpRxPort struct {
 	info   PortInfo
 	qs     []RxQueue
 	xs     []*xsk
-	mapFD  int
-	progFD int
-	linkFD int
+	filter *xdpFilter
+	link   link.Link
 }
 
 func openXDPRx(ifname string, o Options) (RxPort, error) {
@@ -381,7 +384,7 @@ func openXDPRx(ifname string, o Options) (RxPort, error) {
 		return nil, err
 	}
 	nq, _ := NICQueues(ifname)
-	p := &xdpRxPort{mapFD: -1, progFD: -1, linkFD: -1,
+	p := &xdpRxPort{
 		info: PortInfo{Ifname: ifname, MAC: ifi.HardwareAddr.String(), Driver: "afxdp", NICQ: nq}}
 	// Sockets on every NIC queue so that probes spread by RSS are not
 	// lost (design ch.9). Queues option can only reduce it on purpose.
@@ -390,36 +393,27 @@ func openXDPRx(ifname string, o Options) (RxPort, error) {
 		n = o.Queues
 	}
 	p.info.Queues = n
-	if p.mapFD, err = createXSKMap(nq); err != nil {
-		return nil, err
-	}
-	code, err := probeXDPProgram(p.mapFD, o.UDPPort)
-	if err != nil {
-		p.Close()
-		return nil, err
-	}
-	if p.progFD, err = loadXDP(code); err != nil {
-		p.Close()
+	if p.filter, err = loadXDPFilter(nq, o.UDPPort, xdpPass); err != nil {
 		return nil, err
 	}
 	// Attach: native mode first unless generic is requested.
 	generic := false
 	switch o.XDPMode {
 	case "generic":
-		p.linkFD, err = attachXDP(p.progFD, ifi.Index, xdpFlagsSKBMode)
+		p.link, err = p.filter.attach(ifi.Index, true)
 		generic = true
 	case "zerocopy", "copy":
-		p.linkFD, err = attachXDP(p.progFD, ifi.Index, xdpFlagsDrvMode)
+		p.link, err = p.filter.attach(ifi.Index, false)
 	default:
-		p.linkFD, err = attachXDP(p.progFD, ifi.Index, xdpFlagsDrvMode)
+		p.link, err = p.filter.attach(ifi.Index, false)
 		if err != nil {
-			p.linkFD, err = attachXDP(p.progFD, ifi.Index, xdpFlagsSKBMode)
+			p.link, err = p.filter.attach(ifi.Index, true)
 			generic = true
 		}
 	}
 	if err != nil {
 		p.Close()
-		if err == syscall.EBUSY || err == syscall.EEXIST {
+		if errors.Is(err, syscall.EBUSY) || errors.Is(err, syscall.EEXIST) {
 			return nil, fmt.Errorf("%s には既に別のXDPプログラムが装着されています（ip link set dev %s xdp off で外してください）", ifname, ifname)
 		}
 		return nil, fmt.Errorf("XDPプログラムの装着に失敗しました: %w", err)
@@ -435,9 +429,9 @@ func openXDPRx(ifname string, o Options) (RxPort, error) {
 			return nil, err
 		}
 		p.xs = append(p.xs, s)
-		if err := mapUpdateU32(p.mapFD, uint32(q), uint32(s.fd)); err != nil {
+		if err := p.filter.setSocket(q, s.fd); err != nil {
 			p.Close()
-			return nil, fmt.Errorf("XSKMAPの更新に失敗しました: %w", err)
+			return nil, err
 		}
 		rq := &xdpRxQueue{s: s}
 		rq.pfd[0] = pollFd{fd: int32(s.fd), events: 1 /* POLLIN */}
@@ -458,11 +452,13 @@ func (p *xdpRxPort) Drops() uint64 {
 	return d
 }
 func (p *xdpRxPort) Close() error {
-	for _, fd := range []*int{&p.linkFD, &p.progFD, &p.mapFD} {
-		if *fd >= 0 {
-			syscall.Close(*fd)
-			*fd = -1
-		}
+	if p.link != nil {
+		p.link.Close()
+		p.link = nil
+	}
+	if p.filter != nil {
+		p.filter.Close()
+		p.filter = nil
 	}
 	for _, s := range p.xs {
 		s.close()

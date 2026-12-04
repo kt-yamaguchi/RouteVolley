@@ -5,7 +5,7 @@
 
 ## 設計書
 
-設計書は claude.ai の Claude Doc（https://claude.ai/artifact/99uj2khaykiPHhMhTmkz9f）にあり、Claude Code からは読めない。
+設計書は claude.ai の Claude Doc（https://claude.ai/artifact/99uj2khaykiPHhMhTmkz9f）にある。初版の環境では Claude Code から読めなかった（Claude Docs のツールがあるセッションなら読める可能性がある）。
 要点:
 - 2ポート構成。ポートA = eBGP＋プローブ受信、ポートB = プローブ送信。プローブは常に B → DUT → A
 - 最大200万経路（IPv4+IPv6）、プローブは全プレフィックスに1秒周期で1回ずつ（周期内に均等に散らす）、UDP 7747、28バイトのペイロード（magic "BGPC"）
@@ -17,21 +17,23 @@
 - 動作OSは Ubuntu 24.04。接続は eBGP のみ（iBGP不要）
 - 仕様に曖昧な点があれば実装前に質問する。設計書と異なる実装にした場合は理由を README「設計書との差分」に記録する
 
-## 現状（2026-12-04 時点）
+## 現状（2026-12-05 時点）
 
-- フェーズ1〜4を実装済み（コミット a884245）。フェーズ5（実機検証）は未着手
-- 初版は **Go標準ライブラリのみ** で実装した（開発環境でGoモジュール・npmを取得できなかったため）。
-  go-afxdp / cilium/ebpf / SQLite / YAML / WebSocket / React・ECharts の代わりに自前実装。差分は README の表を参照。
-  ライブラリを使える環境なので、差し替えるかどうかはユーザーと相談して決める（勝手に差し替えない）
-- 未確認: IPv6の実試験（開発環境のカーネルにIPv6がなかった）、`testenv/setup.sh`（FRR）の実行、実機NICでの性能・ゼロコピー・マルチキュー
-- 確認済み: 単体テスト、lo / veth 上での AF_XDP 送受信、fakedut 相手の IPv4 4万経路の試験一式、Web画面
+- フェーズ1〜4を実装済み。フェーズ5（実機検証）は未着手。**Linux の実機・検証機はまだ無い**（開発は macOS の Mac mini）
+- 初版は Go標準ライブラリのみで実装した（当時の環境でモジュール・npmを取得できなかったため）。
+  2026-12-05 にユーザーと見直して、次のように決めた（理由は README「設計書との差分」）:
+  - 差し替えた: XDPプログラムの読み込み → cilium/ebpf（asm、clang不要）、YAML → go.yaml.in/yaml/v3、WebSocket → coder/websocket、グラフ → Apache ECharts（npm＋esbuild）
+  - 残した: AF_XDP 本体（slavc/xdp は機能不足）、結果一覧の meta.json 走査（SQLiteはF-17で件数が増えるときに再検討）、Web画面のフレームワークなし（Reactは画面が増えるときに再検討）
+- macOS でも `go vet` / `go test` が通る（probe の Linux 専用部分はビルドタグで分け、他OSでは `probe_other.go` のスタブがエラーを返す。fakedut は Linux 専用）
+- 未確認: IPv6の実試験、`testenv/setup.sh`（FRR）の実行、実機NICでの性能・ゼロコピー・マルチキュー、
+  cilium/ebpf 版のXDPプログラムを実カーネルで動かすこと（`sudo go test ./internal/probe -run XDPFilter`。命令列は初版と同一なのは確認済み）
+- 確認済み: 単体テスト、lo / veth 上での AF_XDP 送受信（初版）、fakedut 相手の IPv4 4万経路の試験一式（初版）、Web画面（ECharts版は macOS＋Chrome で確認）
 
 ## 次にやること（候補）
 
-1. 実機で `probe-bench`（フェーズ1の完了条件）と、`testenv/setup.sh` ＋ FRR での IPv4/IPv6 試験
+1. Linux 機が用意できたら: `sudo go test ./internal/probe -run XDPFilter`、実機で `probe-bench`（フェーズ1の完了条件）、`testenv/setup.sh` ＋ FRR での IPv4/IPv6 試験
 2. 見つかった不具合の修正（特に IPv6、マルチキューRSS、ゼロコピー周り）
-3. ライブラリ差し替えの要否をユーザーと決める
-4. 拡張機能 F-13〜F-17（優先度はユーザーが決める）、Webログイン認証
+3. 拡張機能 F-13〜F-17（優先度はユーザーが決める）、Webログイン認証
 
 ## 構成
 
@@ -41,13 +43,13 @@ cmd/probe-bench/    フェーズ1の性能検証ツール
 internal/bgp/       BGPスピーカー。msg.go（OPEN等）、update.go（UPDATE事前組み立て）、session.go（FSM、keepalive、WriteStream）
 internal/routegen/  経路ブロック → プレフィックス表（ID = 添字）、プローブアドレス、重なり検証
 internal/probe/     packet.go（フレームテンプレート、チェックサム差分更新）、table.go（到達記録 Arrivals）、
-                    engine.go（Sender の送信ペース制御、Receiver）、afxdp.go / ebpf.go（AF_XDP と手組みXDPプログラム）、
+                    engine.go（Sender の送信ペース制御、Receiver）、afxdp.go / ebpf.go（AF_XDP と cilium/ebpf のXDPプログラム）、
                     afpacket.go（フォールバック）、neigh.go（ARP/ND解決）、driver.go（TxQueue/RxQueue の抽象化）
 internal/engine/    engine.go（状態・進捗配信・購読）、run.go（6状態の試験シーケンス）
 internal/store/     結果ディレクトリ、Analyze（指標・累積曲線）、CSV出力、プロファイル
-internal/api/       REST（Go 1.22 の ServeMux パターン）、websocket.go（RFC 6455 最小実装）
-internal/config/    システム設定（yaml.go のサブセットパーサ）、試験設定と検証（Resolve）
-web/                src（TypeScript、フレームワークなし）、static（index.html, style.css）、dist（ビルド済み、コミット対象、go:embed）
+internal/api/       REST（Go 1.22 の ServeMux パターン）、WebSocket は coder/websocket（別オリジンは拒否）
+internal/config/    システム設定（go.yaml.in/yaml/v3、未知のキーはエラー）、試験設定と検証（Resolve）
+web/                src（TypeScript、フレームワークなし、グラフは ECharts）、static（index.html, style.css）、dist（esbuild で1ファイルにまとめたもの、コミット対象、go:embed）
 testenv/            setup.sh（netns＋FRR）、fakedut（FRR不要のソフトウェアDUT、veth と netns を自作）
 ```
 
@@ -57,7 +59,8 @@ testenv/            setup.sh（netns＋FRR）、fakedut（FRR不要のソフト�
 make build              # bin/routevolley, bin/probe-bench, bin/fakedut（CGO不要の静的バイナリ）
 go vet ./... && go test ./...
 make bench
-make web                # web/src や web/static を変えたら必須（tsc が必要）。web/dist もコミットする
+cd web && npm ci        # 初回のみ（TypeScript, esbuild, ECharts。node_modules はコミットしない）
+make web                # web/src や web/static を変えたら必須。web/dist もコミットする
 sudo RV_LO_TEST=afxdp go test ./internal/probe -run Loopback -v   # lo で AF_XDP 受信の確認（root）
 sudo bin/fakedut -rate 20000 &  sudo bin/routevolley run -c testenv/fakedut/config.yaml -t <試験設定.json>
 ```
@@ -78,3 +81,6 @@ sudo bin/fakedut -rate 20000 &  sudo bin/routevolley run -c testenv/fakedut/conf
 - 起動時に既に別のXDPプログラムが付いていると装着に失敗する（`ip link set dev X xdp off`）。RouteVolley のXDPは BPF link なのでプロセス終了で自動的に外れる
 - `POST /api/tests` は本文が空・`{}`・`null` なら現在の設定で開始。検証を通った設定だけを「現在の設定」として保存する
 - 送信遅延の判定は周期の1%（最低1ms）の許容あり（README の差分表参照）
+- cilium/ebpf の asm は macOS 上では Linux のヘルパー呼び出し（FnRedirectMap など）を Marshal できない。XDPプログラムのテストは Linux（root）でしか動かない
+- XDPプログラムの「ソケットが無いときの動作」は引数。本番は XDP_PASS、テストは XDP_DROP にして、振り分けに到達したかを見分ける
+- go.mod は go 1.25（cilium/ebpf v0.22 の要件）

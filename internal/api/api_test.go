@@ -1,14 +1,15 @@
 package api
 
 import (
-	"bufio"
+	"context"
 	"encoding/json"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/coder/websocket"
 	"github.com/kt-yamaguchi/routevolley/internal/config"
 	"github.com/kt-yamaguchi/routevolley/internal/engine"
 	"github.com/kt-yamaguchi/routevolley/internal/store"
@@ -72,45 +73,34 @@ func TestAPIBasics(t *testing.T) {
 
 func TestWebSocket(t *testing.T) {
 	srv := server(t)
-	c, err := net.Dial("tcp", strings.TrimPrefix(srv.URL, "http://"))
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	c, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http")+"/api/ws", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer c.Close()
-	c.Write([]byte("GET /api/ws HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
-		"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"))
-	br := bufio.NewReader(c)
-	resp, err := http.ReadResponse(br, nil)
-	if err != nil || resp.StatusCode != 101 || resp.Header.Get("Sec-WebSocket-Accept") != "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=" {
-		t.Fatalf("handshake %v %+v", err, resp)
-	}
-	h := make([]byte, 4)
-	if _, err := br.Read(h[:2]); err != nil || h[0] != 0x81 {
-		t.Fatalf("frame header %x %v", h, err)
-	}
-	n := int(h[1] & 0x7f)
-	if n == 126 {
-		br.Read(h[2:4])
-		n = int(h[2])<<8 | int(h[3])
-	}
-	body := make([]byte, n)
-	if _, err := readFull(br, body); err != nil {
-		t.Fatal(err)
+	defer c.CloseNow()
+	typ, body, err := c.Read(ctx)
+	if err != nil || typ != websocket.MessageText {
+		t.Fatalf("read %v %v", typ, err)
 	}
 	var m struct{ Type string }
 	if json.Unmarshal(body, &m); m.Type != "status" {
 		t.Fatalf("first message %s", body)
 	}
+	if err := c.Close(websocket.StatusNormalClosure, ""); err != nil {
+		t.Errorf("close: %v", err)
+	}
 }
 
-func readFull(r *bufio.Reader, b []byte) (int, error) {
-	n := 0
-	for n < len(b) {
-		k, err := r.Read(b[n:])
-		n += k
-		if err != nil {
-			return n, err
-		}
+// A page served from another origin must not be able to subscribe.
+func TestWebSocketCrossOrigin(t *testing.T) {
+	srv := server(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	h := http.Header{"Origin": {"http://evil.example"}}
+	_, resp, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http")+"/api/ws", &websocket.DialOptions{HTTPHeader: h})
+	if err == nil || resp == nil || resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("err=%v resp=%v", err, resp)
 	}
-	return n, nil
 }

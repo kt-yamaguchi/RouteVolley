@@ -1,16 +1,16 @@
 package probe
 
 import (
-	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
-	"syscall"
-	"unsafe"
 )
+
+// batchSize is the number of frames handled per Send/Poll call.
+const batchSize = 64
 
 // TxQueue transmits frames on one NIC queue. It is used by one goroutine.
 type TxQueue interface {
@@ -133,23 +133,19 @@ func iface(name string) (*net.Interface, error) {
 	return ifi, nil
 }
 
-// PinThread locks the calling goroutine to its OS thread and, if cpu >= 0,
-// binds that thread to the CPU (design ch.6: dedicated cores for TX/RX).
-func PinThread(cpu int) error {
-	runtime.LockOSThread()
-	if cpu < 0 {
-		return nil
+// InterfaceHasAddr reports whether ifname has address a configured.
+func InterfaceHasAddr(ifname string, a netip.Addr) bool {
+	ifi, err := net.InterfaceByName(ifname)
+	if err != nil {
+		return false
 	}
-	var mask [1024 / 64]uint64
-	if cpu >= len(mask)*64 {
-		return errors.New("CPU番号が大きすぎます")
+	addrs, _ := ifi.Addrs()
+	for _, x := range addrs {
+		if p, err := netip.ParsePrefix(x.String()); err == nil && p.Addr().Unmap() == a.Unmap() {
+			return true
+		}
 	}
-	mask[cpu/64] |= 1 << (uint(cpu) % 64)
-	_, _, e := syscall.RawSyscall(syscall.SYS_SCHED_SETAFFINITY, 0, uintptr(len(mask)*8), uintptr(unsafe.Pointer(&mask[0])))
-	if e != 0 {
-		return fmt.Errorf("CPU %d への割り当てに失敗しました: %v", cpu, e)
-	}
-	return nil
+	return false
 }
 
 func htons(v uint16) uint16 { return v<<8 | v>>8 }
