@@ -2,6 +2,7 @@
 //
 //	routevolley serve [-c /etc/routevolley/config.yaml]
 //	routevolley run   [-c config.yaml] [-t test.json | -profile NAME]
+//	routevolley inject [-c config.yaml] [-f inject.json]
 //	routevolley version
 //
 // Every command takes -lang en|ja for the language of its output (English
@@ -59,6 +60,8 @@ func main() {
 		err = serve(os.Args[2:])
 	case "run":
 		err = run(os.Args[2:])
+	case "inject":
+		err = inject(os.Args[2:])
 	case "version", "-v", "--version":
 		fmt.Println("RouteVolley", version)
 	case "-h", "--help", "help":
@@ -109,6 +112,10 @@ func serve(args []string) error {
 	if eng.Stop("") == nil {
 		log.Print(tr("cli.serve.aborting"))
 		eng.Wait()
+	}
+	if eng.InjectStop() == nil {
+		log.Print(tr("cli.serve.inject_stopping"))
+		eng.InjectWait()
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
