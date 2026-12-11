@@ -22,6 +22,7 @@ const (
 	attrMPReach     = 14
 	attrMPUnreach   = 15
 	attrAS4Path     = 17
+	attrLargeComm   = 32 // RFC 8092
 
 	segASSequence = 2
 )
@@ -84,7 +85,8 @@ func encodeASPath(path []uint32, four bool) (asPath, as4Path []byte) {
 
 // commonAttrs encodes the attributes that precede the NLRI-carrying part.
 // For IPv6 the caller appends MP_REACH_NLRI; tail holds attributes whose
-// type code is larger than 14 (AS4_PATH) and goes after MP_REACH_NLRI.
+// type code is larger than 14 (AS4_PATH, LARGE_COMMUNITY) and goes after
+// MP_REACH_NLRI, so that attributes stay in type code order.
 func commonAttrs(g Group, opt BuildOptions) (head, tail []byte, err error) {
 	a := g.Attrs
 	if len(a.ASPath) == 0 {
@@ -112,6 +114,15 @@ func commonAttrs(g Group, opt BuildOptions) (head, tail []byte, err error) {
 	}
 	if as4 != nil {
 		tail = appendAttr(tail, flagOptional|flagTransitive, attrAS4Path, as4)
+	}
+	if len(a.LargeCommunities) > 0 {
+		lv := make([]byte, 0, 12*len(a.LargeCommunities))
+		for _, c := range a.LargeCommunities {
+			lv = binary.BigEndian.AppendUint32(lv, c.Global)
+			lv = binary.BigEndian.AppendUint32(lv, c.Local1)
+			lv = binary.BigEndian.AppendUint32(lv, c.Local2)
+		}
+		tail = appendAttr(tail, flagOptional|flagTransitive, attrLargeComm, lv)
 	}
 	return head, tail, nil
 }
