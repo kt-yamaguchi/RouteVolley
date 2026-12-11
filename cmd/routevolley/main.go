@@ -184,7 +184,12 @@ func report(st *store.Store, m *store.Meta) error {
 	}
 	fmt.Printf("\n試験 %s: %s %s\n", m.ID, m.EndReason, m.EndDetail)
 	x := m.Metrics
-	fmt.Printf("  到達 %d / %d、最初 %s、50%% %s、90%% %s、99%% %s、100%% %s\n", x.Reached, x.Total, f(x.FirstMs), f(x.P50Ms), f(x.P90Ms), f(x.P99Ms), f(x.P100Ms))
+	if m.EndReason == store.EndPrecheckFailed {
+		// Measurement never started, so the metrics are all empty.
+		fmt.Println("  計測は行っていません（事前チェックで停止）")
+	} else {
+		fmt.Printf("  到達 %d / %d、最初 %s、50%% %s、90%% %s、99%% %s、100%% %s\n", x.Reached, x.Total, f(x.FirstMs), f(x.P50Ms), f(x.P90Ms), f(x.P99Ms), f(x.P100Ms))
+	}
 	for _, s := range m.Sessions {
 		fmt.Printf("  BGP %s: UPDATE送信完了 %s（%d経路、%dメッセージ）\n", s.Peer, f(s.UpdateDoneMs), s.Prefixes, s.Messages)
 	}
@@ -192,8 +197,28 @@ func report(st *store.Store, m *store.Meta) error {
 		fmt.Println("  警告:", w)
 	}
 	fmt.Printf("  結果: %s/results/%s/\n", st.Dir(), m.ID)
-	if m.EndReason != store.EndAllReached {
-		return fmt.Errorf("全プレフィックスに到達しませんでした（%s）", m.EndReason)
+	return endError(m.EndReason)
+}
+
+// endError returns the error that makes `run` exit with status 1, worded
+// for each end reason, or nil when every prefix was reached.
+func endError(reason string) error {
+	var msg string
+	switch reason {
+	case store.EndAllReached:
+		return nil
+	case store.EndPrecheckFailed:
+		msg = "事前チェックでDUTの既存経路を検出したため、計測を開始しませんでした"
+	case store.EndTimeout:
+		msg = "タイムアウトまでに全プレフィックスに到達しませんでした"
+	case store.EndAborted:
+		msg = "試験を中止しました"
+	case store.EndSessionDown:
+		msg = "BGPセッションが切断されたため、試験を終了しました"
+	case store.EndError:
+		msg = "エラーのため、試験を終了しました"
+	default:
+		msg = "全プレフィックスに到達しませんでした"
 	}
-	return nil
+	return fmt.Errorf("%s（%s）", msg, reason)
 }
