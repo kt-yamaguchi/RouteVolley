@@ -1,11 +1,14 @@
 package config
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/kt-yamaguchi/routevolley/internal/i18n"
 )
 
 const sample = `
@@ -49,18 +52,18 @@ func TestShippedSystemConfigs(t *testing.T) {
 }
 
 func TestYAMLErrors(t *testing.T) {
-	for _, tc := range []struct{ src, want string }{
-		{"webb:\n  listen: x\n", "webb"},                      // unknown key
-		{"ports:\n  a: { ifname: x, queuez: 1 }\n", "queuez"}, // unknown key in a flow mapping
-		{"web:\n  listen: a\nweb:\n  listen: b\n", "already"}, // duplicate key
-		{"cpu:\n  tx_cores: [1, 2\n", "line"},                 // unterminated flow sequence
-		{"cpu:\n  tx_cores: [a]\n", "line 2"},                 // wrong type, with line number
-		{"web:\n\tlisten: x\n", "2行目: インデントにタブ"},              // tab indentation
+	for _, tc := range []struct{ src, want, id string }{
+		{"webb:\n  listen: x\n", "webb", "err.config.yaml"},                      // unknown key
+		{"ports:\n  a: { ifname: x, queuez: 1 }\n", "queuez", "err.config.yaml"}, // unknown key in a flow mapping
+		{"web:\n  listen: a\nweb:\n  listen: b\n", "already", "err.config.yaml"}, // duplicate key
+		{"cpu:\n  tx_cores: [1, 2\n", "line", "err.config.yaml"},                 // unterminated flow sequence
+		{"cpu:\n  tx_cores: [a]\n", "line 2", "err.config.yaml"},                 // wrong type, with line number
+		{"web:\n\tlisten: x\n", "line 2", "err.config.yaml_tab"},                 // tab indentation
 	} {
 		var s System
 		err := UnmarshalYAML([]byte(tc.src), &s)
-		if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "設定ファイルの内容が不正です") {
-			t.Errorf("%q: err=%v, want it to mention %q", tc.src, err, tc.want)
+		if err == nil || i18n.ID(err) != tc.id || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%q: err=%v (%s), want %s mentioning %q", tc.src, err, i18n.ID(err), tc.id, tc.want)
 		}
 	}
 	var s System
@@ -79,12 +82,20 @@ func TestResolveDefault(t *testing.T) {
 		t.Fatalf("%+v", r)
 	}
 	c.BGP.PeerAS = c.BGP.LocalAS
-	if _, err := c.Resolve(); err == nil {
-		t.Error("iBGP must be rejected")
+	if _, err := c.Resolve(); i18n.ID(err) != "err.config.ebgp_only" {
+		t.Errorf("iBGP must be rejected: %v", err)
 	}
 	c = DefaultTest()
 	c.PortB.Gateway6 = ""
-	if _, err := c.Resolve(); err == nil || !strings.Contains(err.Error(), "IPv6ゲートウェイ") {
+	_, err = c.Resolve()
+	var e *i18n.Error
+	if !errors.As(err, &e) || e.Msg.ID != "err.config.need" || e.Msg.Args["what"].(i18n.Message).ID != "field.port_b_gateway6_dut" {
+		t.Errorf("err=%v", err)
+	}
+	c = DefaultTest()
+	c.Blocks[1].ASPath = "65001 x"
+	_, err = c.Resolve()
+	if !errors.As(err, &e) || e.Msg.ID != "err.config.block" || e.Msg.Args["n"] != 2 || i18n.ID(errors.Unwrap(err)) != "err.config.as_path" {
 		t.Errorf("err=%v", err)
 	}
 	c = DefaultTest()
@@ -105,7 +116,7 @@ func TestParseTestDefaults(t *testing.T) {
 	if !c.Test.Precheck || !c.Test.Withdraw || c.Probe.DstPort != 7747 || c.Test.TimeoutSec != 300 || c.BGP.HoldTime != 90 {
 		t.Fatalf("%+v", c)
 	}
-	if _, err := ParseTest([]byte(`{"bogus":1}`)); err == nil {
-		t.Error("unknown field accepted")
+	if _, err := ParseTest([]byte(`{"bogus":1}`)); i18n.ID(err) != "err.config.test_json" {
+		t.Errorf("unknown field accepted: %v", err)
 	}
 }

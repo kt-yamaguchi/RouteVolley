@@ -3,6 +3,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -18,6 +19,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/kt-yamaguchi/routevolley/internal/config"
 	"github.com/kt-yamaguchi/routevolley/internal/engine"
+	"github.com/kt-yamaguchi/routevolley/internal/i18n"
 	"github.com/kt-yamaguchi/routevolley/internal/routegen"
 	"github.com/kt-yamaguchi/routevolley/internal/store"
 )
@@ -57,8 +59,9 @@ func (s *Server) Handler() http.Handler {
 	m.HandleFunc("GET /api/tests/{id}/events", s.events)
 	m.HandleFunc("GET /api/tests/{id}/export", s.export)
 	m.HandleFunc("GET /api/ws", s.ws)
+	m.HandleFunc("GET /api/i18n/{lang}", s.catalog)
 	m.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
-		writeErr(w, http.StatusNotFound, errors.New("APIが見つかりません"))
+		writeErr(w, r, http.StatusNotFound, i18n.New("err.api.not_found"))
 	})
 	if s.ui != nil {
 		m.Handle("/", http.FileServerFS(s.ui))
@@ -81,8 +84,39 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 	e.Encode(v)
 }
 
-func writeErr(w http.ResponseWriter, code int, err error) {
-	writeJSON(w, code, map[string]string{"error": err.Error()})
+// lang returns the language the client asked for with Accept-Language.
+func lang(r *http.Request) i18n.Lang { return i18n.FromAcceptLanguage(r.Header.Get("Accept-Language")) }
+
+// apiError is the body of an error response: the text in the language of
+// the request and the message ID (stable, for programs and tests).
+type apiError struct {
+	Error   string `json:"error"`
+	ErrorID string `json:"error_id"`
+}
+
+func newAPIError(r *http.Request, err error) apiError {
+	return apiError{Error: i18n.Localize(err, lang(r)), ErrorID: i18n.ID(err)}
+}
+
+func writeErr(w http.ResponseWriter, r *http.Request, code int, err error) {
+	writeJSON(w, code, newAPIError(r, err))
+}
+
+// catalog serves the message catalog of a language to the Web UI.
+func (s *Server) catalog(w http.ResponseWriter, r *http.Request) {
+	l, ok := i18n.Parse(r.PathValue("lang"))
+	if !ok || string(l) != r.PathValue("lang") {
+		writeErr(w, r, http.StatusNotFound, i18n.New("err.api.lang", "lang", r.PathValue("lang")))
+		return
+	}
+	b, err := i18n.CatalogJSON(l)
+	if err != nil {
+		writeErr(w, r, http.StatusInternalServerError, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Write(b)
 }
 
 func readBody(r *http.Request) ([]byte, error) {
@@ -110,23 +144,34 @@ func (s *Server) defaultConfig(w http.ResponseWriter, r *http.Request) {
 
 // validationResult reports whether a configuration can be run.
 type validationResult struct {
-	OK     bool               `json:"ok"`
-	Error  string             `json:"error,omitempty"`
-	Config *config.TestConfig `json:"config,omitempty"`
-	Routes int                `json:"routes,omitempty"`
+	OK      bool               `json:"ok"`
+	Error   string             `json:"error,omitempty"`    // in the language of the request
+	ErrorID string             `json:"error_id,omitempty"` // message ID of Error
+	Config  *config.TestConfig `json:"config,omitempty"`
+	Routes  int                `json:"routes,omitempty"`
 }
 
-func validateCfg(c *config.TestConfig) validationResult {
+// checkCfg returns the number of routes, or why the configuration cannot run.
+func checkCfg(c *config.TestConfig) (int, error) {
 	res, err := c.Resolve()
 	if err != nil {
-		return validationResult{Error: err.Error(), Config: c}
+		return 0, err
 	}
 	if _, err := routegen.Generate(res.Specs); err != nil {
-		return validationResult{Error: err.Error(), Config: c}
+		return 0, err
 	}
 	n := 0
 	for _, b := range res.Specs {
 		n += b.Count
+	}
+	return n, nil
+}
+
+func validateCfg(r *http.Request, c *config.TestConfig) validationResult {
+	n, err := checkCfg(c)
+	if err != nil {
+		e := newAPIError(r, err)
+		return validationResult{Error: e.Error, ErrorID: e.ErrorID, Config: c}
 	}
 	return validationResult{OK: true, Config: c, Routes: n}
 }
@@ -134,39 +179,40 @@ func validateCfg(c *config.TestConfig) validationResult {
 func (s *Server) putConfig(w http.ResponseWriter, r *http.Request) {
 	b, err := readBody(r)
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, err)
+		writeErr(w, r, http.StatusBadRequest, err)
 		return
 	}
 	c, err := config.ParseTest(b)
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, err)
+		writeErr(w, r, http.StatusBadRequest, err)
 		return
 	}
 	if err := s.st.SaveCurrent(c); err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
+		writeErr(w, r, http.StatusInternalServerError, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, validateCfg(c))
+	writeJSON(w, http.StatusOK, validateCfg(r, c))
 }
 
 func (s *Server) validate(w http.ResponseWriter, r *http.Request) {
 	b, err := readBody(r)
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, err)
+		writeErr(w, r, http.StatusBadRequest, err)
 		return
 	}
 	c, err := config.ParseTest(b)
 	if err != nil {
-		writeJSON(w, http.StatusOK, validationResult{Error: err.Error()})
+		e := newAPIError(r, err)
+		writeJSON(w, http.StatusOK, validationResult{Error: e.Error, ErrorID: e.ErrorID})
 		return
 	}
-	writeJSON(w, http.StatusOK, validateCfg(c))
+	writeJSON(w, http.StatusOK, validateCfg(r, c))
 }
 
 func (s *Server) listProfiles(w http.ResponseWriter, r *http.Request) {
 	names, err := s.st.Profiles()
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
+		writeErr(w, r, http.StatusInternalServerError, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, names)
@@ -175,7 +221,7 @@ func (s *Server) listProfiles(w http.ResponseWriter, r *http.Request) {
 func (s *Server) getProfile(w http.ResponseWriter, r *http.Request) {
 	c, err := s.st.LoadProfile(r.PathValue("name"))
 	if err != nil {
-		writeErr(w, http.StatusNotFound, err)
+		writeErr(w, r, http.StatusNotFound, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, c)
@@ -184,7 +230,7 @@ func (s *Server) getProfile(w http.ResponseWriter, r *http.Request) {
 func (s *Server) saveProfile(w http.ResponseWriter, r *http.Request) {
 	b, err := readBody(r)
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, err)
+		writeErr(w, r, http.StatusBadRequest, err)
 		return
 	}
 	var req struct {
@@ -192,16 +238,16 @@ func (s *Server) saveProfile(w http.ResponseWriter, r *http.Request) {
 		Config json.RawMessage `json:"config"`
 	}
 	if err := json.Unmarshal(b, &req); err != nil {
-		writeErr(w, http.StatusBadRequest, err)
+		writeErr(w, r, http.StatusBadRequest, err)
 		return
 	}
 	c, err := config.ParseTest(req.Config)
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, err)
+		writeErr(w, r, http.StatusBadRequest, err)
 		return
 	}
 	if err := s.st.SaveProfile(strings.TrimSpace(req.Name), c); err != nil {
-		writeErr(w, http.StatusBadRequest, err)
+		writeErr(w, r, http.StatusBadRequest, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"name": strings.TrimSpace(req.Name)})
@@ -209,7 +255,7 @@ func (s *Server) saveProfile(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) deleteProfile(w http.ResponseWriter, r *http.Request) {
 	if err := s.st.DeleteProfile(r.PathValue("name")); err != nil {
-		writeErr(w, http.StatusNotFound, err)
+		writeErr(w, r, http.StatusNotFound, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -221,7 +267,7 @@ func (s *Server) deleteProfile(w http.ResponseWriter, r *http.Request) {
 func (s *Server) startTest(w http.ResponseWriter, r *http.Request) {
 	b, err := readBody(r)
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, err)
+		writeErr(w, r, http.StatusBadRequest, err)
 		return
 	}
 	c := s.st.LoadCurrent()
@@ -230,13 +276,13 @@ func (s *Server) startTest(w http.ResponseWriter, r *http.Request) {
 	case "", "{}", "null":
 	default:
 		if c, err = config.ParseTest(b); err != nil {
-			writeErr(w, http.StatusBadRequest, err)
+			writeErr(w, r, http.StatusBadRequest, err)
 			return
 		}
 		explicit = true
 	}
-	if v := validateCfg(c); !v.OK {
-		writeErr(w, http.StatusBadRequest, errors.New(v.Error))
+	if _, err := checkCfg(c); err != nil {
+		writeErr(w, r, http.StatusBadRequest, err)
 		return
 	}
 	if explicit {
@@ -248,7 +294,7 @@ func (s *Server) startTest(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(err, engine.ErrBusy) {
 			code = http.StatusConflict
 		}
-		writeErr(w, code, err)
+		writeErr(w, r, code, err)
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]string{"id": id})
@@ -260,7 +306,7 @@ func (s *Server) stopTest(w http.ResponseWriter, r *http.Request) {
 		id = ""
 	}
 	if err := s.eng.Stop(id); err != nil {
-		writeErr(w, http.StatusConflict, err)
+		writeErr(w, r, http.StatusConflict, err)
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]string{"status": "stopping"})
@@ -269,7 +315,7 @@ func (s *Server) stopTest(w http.ResponseWriter, r *http.Request) {
 func (s *Server) listTests(w http.ResponseWriter, r *http.Request) {
 	l, err := s.st.List()
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
+		writeErr(w, r, http.StatusInternalServerError, err)
 		return
 	}
 	if l == nil {
@@ -281,7 +327,7 @@ func (s *Server) listTests(w http.ResponseWriter, r *http.Request) {
 func (s *Server) meta(w http.ResponseWriter, r *http.Request) (*store.Meta, bool) {
 	m, err := s.st.LoadMeta(r.PathValue("id"))
 	if err != nil {
-		writeErr(w, http.StatusNotFound, err)
+		writeErr(w, r, http.StatusNotFound, err)
 		return nil, false
 	}
 	return m, true
@@ -296,14 +342,14 @@ func (s *Server) getTest(w http.ResponseWriter, r *http.Request) {
 func (s *Server) deleteTest(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if st := s.eng.Status().Progress; st.State != engine.Idle && st.TestID == id {
-		writeErr(w, http.StatusConflict, errors.New("実行中の試験は削除できません"))
+		writeErr(w, r, http.StatusConflict, i18n.New("err.api.running_delete"))
 		return
 	}
 	if _, ok := s.meta(w, r); !ok {
 		return
 	}
 	if err := s.st.Delete(id); err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
+		writeErr(w, r, http.StatusInternalServerError, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -316,7 +362,7 @@ func (s *Server) curve(w http.ResponseWriter, r *http.Request) {
 	}
 	c, err := s.st.LoadCurve(m.ID, m)
 	if err != nil {
-		writeErr(w, http.StatusNotFound, errors.New("この試験には累積曲線のデータがありません"))
+		writeErr(w, r, http.StatusNotFound, i18n.New("err.api.no_curve"))
 		return
 	}
 	writeJSON(w, http.StatusOK, c)
@@ -342,12 +388,12 @@ func (s *Server) unreached(w http.ResponseWriter, r *http.Request) {
 	}
 	recs, err := s.st.LoadArrivals(m.ID)
 	if err != nil {
-		writeErr(w, http.StatusNotFound, errors.New("この試験には到達データがありません"))
+		writeErr(w, r, http.StatusNotFound, i18n.New("err.api.no_arrivals"))
 		return
 	}
 	tbl, err := s.table(m)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
+		writeErr(w, r, http.StatusInternalServerError, err)
 		return
 	}
 	list, total := store.Unreached(tbl, recs, limit)
@@ -357,23 +403,71 @@ func (s *Server) unreached(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"total": total, "prefixes": list})
 }
 
+// events returns the event log of a test: events.log (English text) by
+// default, or with ?format=json the events with message IDs (engine.Event)
+// for display in the language of the Web UI. Results saved before events had
+// message IDs have only events.log; their lines are returned as events with
+// only "line" set.
 func (s *Server) events(w http.ResponseWriter, r *http.Request) {
-	p, err := s.st.EventsPath(r.PathValue("id"))
+	id := r.PathValue("id")
+	p, err := s.st.EventsPath(id)
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, err)
+		writeErr(w, r, http.StatusBadRequest, err)
+		return
+	}
+	running := s.eng.Status().Progress.TestID == id
+	if r.URL.Query().Get("format") == "json" {
+		evs, err := s.loadEvents(id, p)
+		if err != nil {
+			if !running {
+				writeErr(w, r, http.StatusNotFound, i18n.New("err.api.no_events"))
+				return
+			}
+			evs = s.eng.Events()
+		}
+		writeJSON(w, http.StatusOK, evs)
 		return
 	}
 	b, err := os.ReadFile(p)
 	if err != nil {
-		if st := s.eng.Status().Progress; st.TestID == r.PathValue("id") {
-			b = []byte(strings.Join(s.eng.Events(), "\n") + "\n")
-		} else {
-			writeErr(w, http.StatusNotFound, errors.New("イベントログがありません"))
+		if !running {
+			writeErr(w, r, http.StatusNotFound, i18n.New("err.api.no_events"))
 			return
 		}
+		b = []byte(strings.Join(engine.EventLines(s.eng.Events()), "\n") + "\n")
 	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Write(b)
+}
+
+// loadEvents reads events.jsonl, or the lines of events.log (logPath) when
+// the result has no events.jsonl.
+func (s *Server) loadEvents(id, logPath string) ([]engine.Event, error) {
+	evs := []engine.Event{}
+	if jp, err := s.st.EventsJSONPath(id); err == nil {
+		if b, err := os.ReadFile(jp); err == nil {
+			dec := json.NewDecoder(bytes.NewReader(b))
+			for {
+				var ev engine.Event
+				if err := dec.Decode(&ev); err == io.EOF {
+					return evs, nil
+				} else if err != nil {
+					return nil, err
+				}
+				evs = append(evs, ev)
+			}
+		}
+	}
+	b, err := os.ReadFile(logPath)
+	if err != nil {
+		return nil, err
+	}
+	for _, l := range strings.Split(strings.TrimRight(string(b), "\n"), "\n") {
+		if l != "" {
+			evs = append(evs, engine.Event{Line: l})
+		}
+	}
+	return evs, nil
 }
 
 func (s *Server) export(w http.ResponseWriter, r *http.Request) {
@@ -390,7 +484,7 @@ func (s *Server) export(w http.ResponseWriter, r *http.Request) {
 	case "", "csv", "curve_csv":
 		c, err := s.st.LoadCurve(m.ID, m)
 		if err != nil {
-			writeErr(w, http.StatusNotFound, errors.New("累積曲線のデータがありません"))
+			writeErr(w, r, http.StatusNotFound, i18n.New("err.api.no_curve"))
 			return
 		}
 		attach("curve.csv", "text/csv; charset=utf-8")
@@ -398,12 +492,12 @@ func (s *Server) export(w http.ResponseWriter, r *http.Request) {
 	case "prefix_csv":
 		recs, err := s.st.LoadArrivals(m.ID)
 		if err != nil {
-			writeErr(w, http.StatusNotFound, errors.New("到達データがありません"))
+			writeErr(w, r, http.StatusNotFound, i18n.New("err.api.no_arrivals"))
 			return
 		}
 		tbl, err := s.table(m)
 		if err != nil {
-			writeErr(w, http.StatusInternalServerError, err)
+			writeErr(w, r, http.StatusInternalServerError, err)
 			return
 		}
 		attach("prefixes.csv", "text/csv; charset=utf-8")
@@ -414,7 +508,7 @@ func (s *Server) export(w http.ResponseWriter, r *http.Request) {
 		e.SetIndent("", "  ")
 		e.Encode(m)
 	default:
-		writeErr(w, http.StatusBadRequest, fmt.Errorf("format %q には対応していません（csv / prefix_csv / json）", format))
+		writeErr(w, r, http.StatusBadRequest, i18n.New("err.api.format", "format", format))
 	}
 }
 

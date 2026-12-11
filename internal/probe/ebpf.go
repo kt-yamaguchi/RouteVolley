@@ -10,6 +10,7 @@ import (
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/asm"
 	"github.com/cilium/ebpf/link"
+	"github.com/kt-yamaguchi/routevolley/internal/i18n"
 )
 
 // The XDP filter that redirects probe packets to the AF_XDP sockets. It is
@@ -103,7 +104,7 @@ func loadXDPFilter(queues int, dport uint16, noSocket int32) (*xdpFilter, error)
 		MaxEntries: uint32(queues),
 	})
 	if err != nil {
-		return nil, fmt.Errorf("XSKMAPの作成に失敗しました: %w", err)
+		return nil, i18n.New("err.probe.xskmap_create", "err", err)
 	}
 	insns := probeXDPInstructions(dport, noSocket)
 	if err := insns.AssociateMap(xsksMapSymbol, m); err != nil {
@@ -120,9 +121,9 @@ func loadXDPFilter(queues int, dport uint16, noSocket int32) (*xdpFilter, error)
 		m.Close()
 		var ve *ebpf.VerifierError
 		if errors.As(err, &ve) {
-			return nil, fmt.Errorf("XDPプログラムの読み込みに失敗しました（検証器）: %+v", ve)
+			return nil, i18n.New("err.probe.xdp_verifier", "err", fmt.Sprintf("%+v", ve))
 		}
-		return nil, fmt.Errorf("XDPプログラムの読み込みに失敗しました: %w", err)
+		return nil, i18n.New("err.probe.xdp_load", "err", err)
 	}
 	return &xdpFilter{xsks: m, prog: prog}, nil
 }
@@ -130,7 +131,7 @@ func loadXDPFilter(queues int, dport uint16, noSocket int32) (*xdpFilter, error)
 // setSocket puts the AF_XDP socket fd for an RX queue into the map.
 func (f *xdpFilter) setSocket(queue, fd int) error {
 	if err := f.xsks.Put(uint32(queue), uint32(fd)); err != nil {
-		return fmt.Errorf("XSKMAPの更新に失敗しました: %w", err)
+		return i18n.New("err.probe.xskmap_update", "err", err)
 	}
 	return nil
 }

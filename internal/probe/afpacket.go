@@ -7,6 +7,8 @@ import (
 	"syscall"
 	"time"
 	"unsafe"
+
+	"github.com/kt-yamaguchi/routevolley/internal/i18n"
 )
 
 // AF_PACKET backend. It is a fallback for NICs or environments without
@@ -48,11 +50,11 @@ func newBatch(n int) *pktBatch {
 func packetSocket(ifindex int, proto uint16) (int, error) {
 	fd, err := syscall.Socket(syscall.AF_PACKET, syscall.SOCK_RAW, int(htons(proto)))
 	if err != nil {
-		return -1, fmt.Errorf("AF_PACKETソケットを作れません: %w", err)
+		return -1, i18n.New("err.probe.afpacket_socket", "err", err)
 	}
 	if err := syscall.Bind(fd, &syscall.SockaddrLinklayer{Protocol: htons(proto), Ifindex: ifindex}); err != nil {
 		syscall.Close(fd)
-		return -1, fmt.Errorf("AF_PACKETソケットのbindに失敗しました: %w", err)
+		return -1, i18n.New("err.probe.afpacket_bind", "err", err)
 	}
 	return fd, nil
 }
@@ -180,7 +182,7 @@ func openPacketRx(ifname string, o Options) (RxPort, error) {
 		if err := syscall.AttachLsf(fd, f); err != nil {
 			syscall.Close(fd)
 			p.Close()
-			return nil, fmt.Errorf("ソケットフィルタの設定に失敗しました: %w", err)
+			return nil, i18n.New("err.probe.socket_filter", "err", err)
 		}
 		_ = syscall.SetsockoptInt(fd, syscall.SOL_PACKET, packetIgnoreOutgoing, 1)
 		_ = syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_RCVBUFFORCE, 64<<20)

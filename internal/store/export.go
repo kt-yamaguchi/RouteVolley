@@ -6,6 +6,7 @@ import (
 	"io"
 	"strconv"
 
+	"github.com/kt-yamaguchi/routevolley/internal/i18n"
 	"github.com/kt-yamaguchi/routevolley/internal/routegen"
 )
 
@@ -18,7 +19,7 @@ func WritePrefixCSV(w io.Writer, tbl *routegen.Table, recs []ArrivalRecord) erro
 		return err
 	}
 	if len(recs) != tbl.Len() {
-		return fmt.Errorf("経路数（%d）と到達データ（%d）の件数が一致しません", tbl.Len(), len(recs))
+		return i18n.New("err.store.export_mismatch", "routes", tbl.Len(), "records", len(recs))
 	}
 	us := func(ns int64) string {
 		if ns < 0 {

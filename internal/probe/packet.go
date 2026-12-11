@@ -7,6 +7,8 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+
+	"github.com/kt-yamaguchi/routevolley/internal/i18n"
 )
 
 // Payload format (28 bytes, network byte order).
@@ -83,10 +85,10 @@ type TemplateConfig struct {
 // NewTemplate builds a frame template for one address family.
 func NewTemplate(c TemplateConfig) (*Template, error) {
 	if len(c.SrcMAC) != 6 || len(c.DstMAC) != 6 {
-		return nil, errors.New("MACアドレスが不正です")
+		return nil, i18n.New("err.probe.bad_mac")
 	}
 	if !c.Src.IsValid() {
-		return nil, errors.New("送信元アドレスが不正です")
+		return nil, i18n.New("err.probe.bad_src")
 	}
 	if c.TTL == 0 {
 		c.TTL = 64

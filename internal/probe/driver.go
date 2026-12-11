@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/kt-yamaguchi/routevolley/internal/i18n"
 )
 
 // batchSize is the number of frames handled per Send/Poll call.
@@ -84,7 +86,7 @@ func OpenTx(ifname string, o Options) (TxPort, error) {
 		}
 		return q, nil
 	}
-	return nil, fmt.Errorf("不明なドライバ %q", o.Driver)
+	return nil, i18n.New("err.probe.unknown_driver", "driver", o.Driver)
 }
 
 // OpenRx opens receive queues on ifname, filtering probes by UDP port.
@@ -105,7 +107,7 @@ func OpenRx(ifname string, o Options) (RxPort, error) {
 		}
 		return q, nil
 	}
-	return nil, fmt.Errorf("不明なドライバ %q", o.Driver)
+	return nil, i18n.New("err.probe.unknown_driver", "driver", o.Driver)
 }
 
 // NICQueues returns the number of RX and TX queues of an interface.
@@ -125,10 +127,10 @@ func NICQueues(ifname string) (rx, tx int) {
 func iface(name string) (*net.Interface, error) {
 	ifi, err := net.InterfaceByName(name)
 	if err != nil {
-		return nil, fmt.Errorf("インターフェース %s が見つかりません: %w", name, err)
+		return nil, i18n.New("err.probe.no_interface", "name", name, "err", err)
 	}
 	if ifi.Flags&net.FlagUp == 0 {
-		return nil, fmt.Errorf("インターフェース %s がダウンしています", name)
+		return nil, i18n.New("err.probe.interface_down", "name", name)
 	}
 	return ifi, nil
 }

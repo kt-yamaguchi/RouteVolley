@@ -5,7 +5,8 @@
 //	meta.json     conditions, environment, metrics, end reason
 //	arrivals.bin  per prefix: first/last arrival (ns from T0) and count
 //	curve.csv     10 ms cumulative curve
-//	events.log    BGP events, state changes and warnings
+//	events.log    BGP events, state changes and warnings (English text)
+//	events.jsonl  the same events with message IDs, for display in any language
 //
 // The list of tests is built from the meta.json files (see README for why
 // SQLite is not used in this version).
@@ -15,7 +16,6 @@ import (
 	"bufio"
 	"encoding/binary"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/kt-yamaguchi/routevolley/internal/config"
+	"github.com/kt-yamaguchi/routevolley/internal/i18n"
 	"github.com/kt-yamaguchi/routevolley/internal/probe"
 )
 
@@ -43,18 +44,19 @@ const (
 
 // SessionResult describes one BGP session of a test.
 type SessionResult struct {
-	Peer         string   `json:"peer"`
-	Families     []string `json:"families"`
-	Prefixes     int      `json:"prefixes"`
-	Messages     int      `json:"messages"`
-	Bytes        int      `json:"bytes"`
-	MaxMsgLen    int      `json:"max_msg_len"`
-	FourOctetAS  bool     `json:"four_octet_as"`
-	ExtendedMsg  bool     `json:"extended_msg"`
-	HoldTime     int      `json:"hold_time"`
-	UpdateDoneMs *float64 `json:"update_done_ms"` // T0 -> all UPDATEs written
-	RxUpdates    int64    `json:"rx_updates"`     // UPDATEs received from the DUT
-	Down         string   `json:"down,omitempty"` // reason if the session went down
+	Peer         string        `json:"peer"`
+	Families     []string      `json:"families"`
+	Prefixes     int           `json:"prefixes"`
+	Messages     int           `json:"messages"`
+	Bytes        int           `json:"bytes"`
+	MaxMsgLen    int           `json:"max_msg_len"`
+	FourOctetAS  bool          `json:"four_octet_as"`
+	ExtendedMsg  bool          `json:"extended_msg"`
+	HoldTime     int           `json:"hold_time"`
+	UpdateDoneMs *float64      `json:"update_done_ms"` // T0 -> all UPDATEs written
+	RxUpdates    int64         `json:"rx_updates"`     // UPDATEs received from the DUT
+	Down         string        `json:"down,omitempty"` // reason if the session went down (English text)
+	DownMsg      *i18n.Message `json:"down_msg,omitempty"`
 }
 
 // ProbeStats are probe counters of a test.
@@ -79,25 +81,27 @@ type Precheck struct {
 
 // Meta is the content of meta.json.
 type Meta struct {
-	ID          string            `json:"id"`
-	TestID      uint32            `json:"test_id"`
-	Version     string            `json:"version"`
-	StartedAt   time.Time         `json:"started_at"`
-	T0At        *time.Time        `json:"t0_at,omitempty"`
-	EndedAt     time.Time         `json:"ended_at"`
-	EndReason   string            `json:"end_reason"`
-	EndDetail   string            `json:"end_detail,omitempty"`
-	Config      config.TestConfig `json:"config"`
-	PortA       probe.PortInfo    `json:"port_a"`
-	PortB       probe.PortInfo    `json:"port_b"`
-	Metrics     Metrics           `json:"metrics"`
-	MetricsV4   *Metrics          `json:"metrics_v4,omitempty"`
-	MetricsV6   *Metrics          `json:"metrics_v6,omitempty"`
-	Sessions    []SessionResult   `json:"sessions"`
-	Probe       ProbeStats        `json:"probe"`
-	Precheck    *Precheck         `json:"precheck,omitempty"`
-	Warnings    []string          `json:"warnings,omitempty"`
-	HasArrivals bool              `json:"has_arrivals"`
+	ID           string            `json:"id"`
+	TestID       uint32            `json:"test_id"`
+	Version      string            `json:"version"`
+	StartedAt    time.Time         `json:"started_at"`
+	T0At         *time.Time        `json:"t0_at,omitempty"`
+	EndedAt      time.Time         `json:"ended_at"`
+	EndReason    string            `json:"end_reason"`
+	EndDetail    string            `json:"end_detail,omitempty"` // English text of EndDetailMsg
+	EndDetailMsg *i18n.Message     `json:"end_detail_msg,omitempty"`
+	Config       config.TestConfig `json:"config"`
+	PortA        probe.PortInfo    `json:"port_a"`
+	PortB        probe.PortInfo    `json:"port_b"`
+	Metrics      Metrics           `json:"metrics"`
+	MetricsV4    *Metrics          `json:"metrics_v4,omitempty"`
+	MetricsV6    *Metrics          `json:"metrics_v6,omitempty"`
+	Sessions     []SessionResult   `json:"sessions"`
+	Probe        ProbeStats        `json:"probe"`
+	Precheck     *Precheck         `json:"precheck,omitempty"`
+	Warnings     []string          `json:"warnings,omitempty"` // English texts of WarningsMsg
+	WarningsMsg  []i18n.Message    `json:"warnings_msg,omitempty"`
+	HasArrivals  bool              `json:"has_arrivals"`
 }
 
 // Summary is a row of the result list.
@@ -121,7 +125,7 @@ type Store struct {
 func Open(dir string) (*Store, error) {
 	for _, d := range []string{"results", "profiles"} {
 		if err := os.MkdirAll(filepath.Join(dir, d), 0o755); err != nil {
-			return nil, fmt.Errorf("データディレクトリ %s を作れません: %w", dir, err)
+			return nil, i18n.New("err.store.data_dir", "dir", dir, "err", err)
 		}
 	}
 	return &Store{dir: dir}, nil
@@ -147,12 +151,12 @@ func (s *Store) NewID(now time.Time) (string, error) {
 			return "", err
 		}
 	}
-	return "", errors.New("試験IDを割り当てられません")
+	return "", i18n.New("err.store.no_id")
 }
 
 func (s *Store) path(id string, f string) (string, error) {
 	if !idRe.MatchString(id) {
-		return "", fmt.Errorf("試験ID %q が不正です", id)
+		return "", i18n.New("err.store.bad_id", "id", id)
 	}
 	return filepath.Join(s.dir, "results", id, f), nil
 }
@@ -199,7 +203,7 @@ func (s *Store) LoadMeta(id string) (*Meta, error) {
 	}
 	b, err := os.ReadFile(p)
 	if err != nil {
-		return nil, fmt.Errorf("試験 %s が見つかりません", id)
+		return nil, i18n.New("err.store.not_found", "id", id)
 	}
 	var m Meta
 	if err := json.Unmarshal(b, &m); err != nil {
@@ -258,11 +262,11 @@ func (s *Store) LoadArrivals(id string) ([]ArrivalRecord, error) {
 		return nil, err
 	}
 	if len(b) < 8 || string(b[:4]) != arrivalsMagic {
-		return nil, errors.New("arrivals.bin の形式が不正です")
+		return nil, i18n.New("err.store.arrivals_format")
 	}
 	n := int(binary.LittleEndian.Uint32(b[4:]))
 	if len(b) != 8+20*n {
-		return nil, errors.New("arrivals.bin の長さが不正です")
+		return nil, i18n.New("err.store.arrivals_length")
 	}
 	out := make([]ArrivalRecord, n)
 	for i := range out {
@@ -354,6 +358,28 @@ func (s *Store) SaveEvents(id string, lines []string) error {
 // EventsPath returns the path of events.log.
 func (s *Store) EventsPath(id string) (string, error) { return s.path(id, "events.log") }
 
+// SaveEventsJSON writes events.jsonl: one JSON value per line.
+func SaveEventsJSON[T any](s *Store, id string, events []T) error {
+	p, err := s.path(id, "events.jsonl")
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic(p, func(w io.Writer) error {
+		enc := json.NewEncoder(w)
+		enc.SetEscapeHTML(false)
+		for _, ev := range events {
+			if err := enc.Encode(ev); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// EventsJSONPath returns the path of events.jsonl (missing for results saved
+// before events had message IDs).
+func (s *Store) EventsJSONPath(id string) (string, error) { return s.path(id, "events.jsonl") }
+
 // List returns all test summaries, newest first.
 func (s *Store) List() ([]Summary, error) {
 	ents, err := os.ReadDir(filepath.Join(s.dir, "results"))
@@ -397,7 +423,7 @@ var profRe = regexp.MustCompile(`^[\p{L}\p{N}_.\- ]{1,64}$`)
 
 func (s *Store) profPath(name string) (string, error) {
 	if !profRe.MatchString(name) || strings.HasPrefix(name, ".") {
-		return "", fmt.Errorf("プロファイル名 %q は使えません（英数字・日本語・_ . - と空白、64文字まで）", name)
+		return "", i18n.New("err.store.profile_name", "name", name)
 	}
 	return filepath.Join(s.dir, "profiles", name+".json"), nil
 }
@@ -426,7 +452,7 @@ func (s *Store) LoadProfile(name string) (*config.TestConfig, error) {
 	}
 	b, err := os.ReadFile(p)
 	if err != nil {
-		return nil, fmt.Errorf("プロファイル %q が見つかりません", name)
+		return nil, i18n.New("err.store.profile_not_found", "name", name)
 	}
 	return config.ParseTest(b)
 }

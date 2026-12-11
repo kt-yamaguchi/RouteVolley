@@ -6,12 +6,14 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"strconv"
 	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
 
 	"github.com/cilium/ebpf/link"
+	"github.com/kt-yamaguchi/routevolley/internal/i18n"
 )
 
 // AF_XDP backend implemented directly on the kernel ABI (linux/if_xdp.h).
@@ -59,7 +61,7 @@ func mapRing(fd int, off ringOffset, pgoff int64, size uint32, descSize uintptr)
 	l := int(off.desc + uint64(size)*uint64(descSize))
 	mem, err := syscall.Mmap(fd, pgoff, l, syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_SHARED|syscall.MAP_POPULATE)
 	if err != nil {
-		return ring{}, fmt.Errorf("リングのmmapに失敗しました: %w", err)
+		return ring{}, i18n.New("err.probe.ring_mmap", "err", err)
 	}
 	base := unsafe.Pointer(&mem[0])
 	return ring{
@@ -111,20 +113,20 @@ func setsockoptPtr(fd, opt int, p unsafe.Pointer, l uintptr) error {
 func newXSK(ifindex, queue int, rx, tx bool, frames uint32, bindMode string) (*xsk, error) {
 	fd, err := syscall.Socket(afXDP, syscall.SOCK_RAW, 0)
 	if err != nil {
-		return nil, fmt.Errorf("AF_XDPソケットを作れません: %w", err)
+		return nil, i18n.New("err.probe.afxdp_socket", "err", err)
 	}
 	s := &xsk{fd: fd, frames: frames}
 	fail := func(e error) (*xsk, error) { s.close(); return nil, e }
 	s.umem, err = syscall.Mmap(-1, 0, int(frames)*xskFrameSize, syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_PRIVATE|syscall.MAP_ANONYMOUS|syscall.MAP_POPULATE)
 	if err != nil {
-		return fail(fmt.Errorf("UMEMの確保に失敗しました: %w", err))
+		return fail(i18n.New("err.probe.umem_alloc", "err", err))
 	}
 	var reg [32]byte
 	binary.LittleEndian.PutUint64(reg[0:], uint64(uintptr(unsafe.Pointer(&s.umem[0]))))
 	binary.LittleEndian.PutUint64(reg[8:], uint64(len(s.umem)))
 	binary.LittleEndian.PutUint32(reg[16:], xskFrameSize)
 	if err := setsockoptPtr(fd, xdpUmemReg, unsafe.Pointer(&reg[0]), 32); err != nil {
-		return fail(fmt.Errorf("UMEMの登録に失敗しました: %w", err))
+		return fail(i18n.New("err.probe.umem_reg", "err", err))
 	}
 	fillN, compN, rxN, txN := uint32(64), uint32(64), uint32(0), uint32(0)
 	if rx {
@@ -142,14 +144,14 @@ func newXSK(ifindex, queue int, rx, tx bool, frames uint32, bindMode string) (*x
 		}
 		n := o.n
 		if err := setsockoptPtr(fd, o.opt, unsafe.Pointer(&n), 4); err != nil {
-			return fail(fmt.Errorf("リングサイズの設定に失敗しました: %w", err))
+			return fail(i18n.New("err.probe.ring_size", "err", err))
 		}
 	}
 	var off mmapOffsets
 	ol := uint32(unsafe.Sizeof(off))
 	if _, _, e := syscall.Syscall6(syscall.SYS_GETSOCKOPT, uintptr(fd), solXDP, xdpMmapOffsets,
 		uintptr(unsafe.Pointer(&off)), uintptr(unsafe.Pointer(&ol)), 0); e != 0 {
-		return fail(fmt.Errorf("XDP_MMAP_OFFSETSの取得に失敗しました: %v", e))
+		return fail(i18n.New("err.probe.mmap_offsets", "err", fmt.Sprint(e)))
 	}
 	if s.fill, err = mapRing(fd, off.fr, pgoffFillRing, fillN, 8); err != nil {
 		return fail(err)
@@ -190,7 +192,7 @@ func newXSK(ifindex, queue int, rx, tx bool, frames uint32, bindMode string) (*x
 		berr = e
 	}
 	if berr != nil {
-		return fail(fmt.Errorf("AF_XDPソケットのbind（キュー%d）に失敗しました: %w", queue, berr))
+		return fail(i18n.New("err.probe.afxdp_bind", "queue", strconv.Itoa(queue), "err", berr))
 	}
 	if rx {
 		// hand every frame to the kernel through the fill ring
@@ -348,7 +350,7 @@ func (q *xdpTxQueue) Flush() error {
 			q.s.kick()
 		}
 		if time.Now().After(deadline) {
-			return errors.New("送信完了待ちがタイムアウトしました")
+			return i18n.New("err.probe.tx_timeout")
 		}
 		time.Sleep(50 * time.Microsecond)
 	}
@@ -414,9 +416,9 @@ func openXDPRx(ifname string, o Options) (RxPort, error) {
 	if err != nil {
 		p.Close()
 		if errors.Is(err, syscall.EBUSY) || errors.Is(err, syscall.EEXIST) {
-			return nil, fmt.Errorf("%s には既に別のXDPプログラムが装着されています（ip link set dev %s xdp off で外してください）", ifname, ifname)
+			return nil, i18n.New("err.probe.xdp_busy", "ifname", ifname)
 		}
-		return nil, fmt.Errorf("XDPプログラムの装着に失敗しました: %w", err)
+		return nil, i18n.New("err.probe.xdp_attach", "err", err)
 	}
 	bindMode := o.XDPMode
 	if generic {

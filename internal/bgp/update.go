@@ -2,10 +2,9 @@ package bgp
 
 import (
 	"encoding/binary"
-	"errors"
-	"fmt"
 	"net/netip"
 
+	"github.com/kt-yamaguchi/routevolley/internal/i18n"
 	"github.com/kt-yamaguchi/routevolley/internal/routegen"
 )
 
@@ -89,10 +88,10 @@ func encodeASPath(path []uint32, four bool) (asPath, as4Path []byte) {
 func commonAttrs(g Group, opt BuildOptions) (head, tail []byte, err error) {
 	a := g.Attrs
 	if len(a.ASPath) == 0 {
-		return nil, nil, errors.New("AS_PATHが空です")
+		return nil, nil, i18n.New("err.bgp.empty_as_path")
 	}
 	if !a.NextHop.IsValid() || a.NextHop.Is6() != g.V6 {
-		return nil, nil, errors.New("NEXT_HOPが不正です")
+		return nil, nil, i18n.New("err.bgp.bad_next_hop")
 	}
 	head = appendAttr(head, flagTransitive, attrOrigin, []byte{a.Origin})
 	asp, as4 := encodeASPath(a.ASPath, opt.FourOctetAS)
@@ -141,7 +140,7 @@ func checkOpt(opt *BuildOptions) error {
 		opt.MaxMsgLen = MaxMsgLen
 	}
 	if opt.MaxMsgLen < 512 || opt.MaxMsgLen > MaxExtMsgLen {
-		return fmt.Errorf("最大メッセージ長 %d が不正です", opt.MaxMsgLen)
+		return i18n.New("err.bgp.max_msg_len", "length", opt.MaxMsgLen)
 	}
 	return nil
 }
@@ -166,7 +165,7 @@ func BuildAnnounce(groups []Group, opt BuildOptions) (*Stream, error) {
 			fixed := HeaderLen + 2 + 2 + len(head) + len(tail)
 			room := opt.MaxMsgLen - fixed
 			if room < 17 {
-				return nil, errors.New("経路属性が大きすぎて1メッセージに収まりません")
+				return nil, i18n.New("err.bgp.attrs_too_large")
 			}
 			for i := 0; i < len(g.Prefixes); {
 				start := len(s.Buf)
@@ -192,7 +191,7 @@ func BuildAnnounce(groups []Group, opt BuildOptions) (*Stream, error) {
 		fixed := HeaderLen + 2 + 2 + len(head) + mpFixed + len(tail)
 		room := opt.MaxMsgLen - fixed
 		if room < 17 {
-			return nil, errors.New("経路属性が大きすぎて1メッセージに収まりません")
+			return nil, i18n.New("err.bgp.attrs_too_large")
 		}
 		for i := 0; i < len(g.Prefixes); {
 			start := len(s.Buf)
@@ -288,7 +287,7 @@ func GroupsFromTable(t *routegen.Table, localAS uint32, nh4, nh6 netip.Addr) ([]
 			if b.V6 {
 				fam = "IPv6"
 			}
-			return nil, fmt.Errorf("%s経路のNEXT_HOPを決められません（ポートAの%sアドレスを設定してください）", fam, fam)
+			return nil, i18n.New("err.bgp.no_next_hop", "family", fam)
 		}
 		gs = append(gs, Group{V6: b.V6, Attrs: a, Prefixes: t.Prefixes[b.FirstID : b.FirstID+b.Count]})
 	}

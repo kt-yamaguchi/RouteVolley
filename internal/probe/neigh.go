@@ -5,13 +5,14 @@ package probe
 import (
 	"bufio"
 	"encoding/binary"
-	"fmt"
 	"net"
 	"net/netip"
 	"os"
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/kt-yamaguchi/routevolley/internal/i18n"
 )
 
 // ResolveNeighbor returns the MAC address of gw reachable through ifname,
@@ -34,7 +35,7 @@ func ResolveNeighbor(ifname string, src, gw netip.Addr, timeout time.Duration) (
 			last = time.Now()
 		}
 		if time.Now().After(deadline) {
-			return nil, fmt.Errorf("%s（%s）のMACアドレスを解決できません。DUTのポートB側アドレスと結線を確認してください", gw, ifname)
+			return nil, i18n.New("err.probe.neighbor", "gw", gw, "ifname", ifname)
 		}
 		time.Sleep(200 * time.Millisecond)
 	}

@@ -9,12 +9,14 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"time"
 
 	"github.com/kt-yamaguchi/routevolley/internal/bgp"
 	"github.com/kt-yamaguchi/routevolley/internal/clock"
 	"github.com/kt-yamaguchi/routevolley/internal/config"
+	"github.com/kt-yamaguchi/routevolley/internal/i18n"
 	"github.com/kt-yamaguchi/routevolley/internal/probe"
 	"github.com/kt-yamaguchi/routevolley/internal/routegen"
 	"github.com/kt-yamaguchi/routevolley/internal/store"
@@ -54,19 +56,28 @@ type endErr struct {
 
 func (x *endErr) Error() string { return x.err.Error() }
 
-func fail(reason string, format string, a ...any) error {
-	return &endErr{reason, fmt.Errorf(format, a...)}
+func (x *endErr) Unwrap() error { return x.err }
+
+// fail ends the test with reason; id and kv describe the detail.
+func fail(reason string, id string, kv ...any) error {
+	return &endErr{reason, i18n.New(id, kv...)}
+}
+
+// failErr ends the test with reason and err as the detail.
+func failErr(reason string, err error) error {
+	return &endErr{reason, err}
 }
 
 func (e *Engine) run(ctx context.Context, id string, cfg config.TestConfig) *store.Meta {
 	r := &runState{e: e, cfg: cfg}
 	r.meta = &store.Meta{ID: id, TestID: newTestID(), Version: e.version, StartedAt: time.Now(), Config: cfg}
-	e.event("試験 %s を開始します（test_id=%d）", id, r.meta.TestID)
+	e.event("ev.test_start", "id", id, "test_id", strconv.FormatUint(uint64(r.meta.TestID), 10))
 	err := r.execute(ctx)
 	switch {
 	case err == nil:
 	case ctx.Err() != nil && r.meta.EndReason == "":
-		r.meta.EndReason, r.meta.EndDetail = store.EndAborted, "試験を中止しました"
+		r.meta.EndReason = store.EndAborted
+		r.setDetail(i18n.M("msg.aborted"))
 	default:
 		var ee *endErr
 		if errors.As(err, &ee) {
@@ -74,92 +85,100 @@ func (e *Engine) run(ctx context.Context, id string, cfg config.TestConfig) *sto
 		} else if r.meta.EndReason == "" {
 			r.meta.EndReason = store.EndError
 		}
-		r.meta.EndDetail = err.Error()
+		r.setDetail(i18n.Of(err))
 	}
-	if r.meta.EndDetail != "" {
-		e.event("終了理由: %s（%s）", r.meta.EndReason, r.meta.EndDetail)
+	if r.meta.EndDetailMsg != nil {
+		d := *r.meta.EndDetailMsg
+		e.event("ev.end_reason", "reason", i18n.M("end."+r.meta.EndReason), "detail", d)
 		e.update(func(p *Progress) {
 			if r.meta.EndReason != store.EndAborted {
-				p.Error = r.meta.EndDetail
+				p.Error, p.ErrorMsg = d.String(), &d
 			}
 		})
 	}
 	r.finish(ctx)
 	r.meta.EndedAt = time.Now()
 	if err := e.st.SaveMeta(r.meta); err != nil {
-		e.event("結果の保存に失敗しました: %v", err)
+		e.event("ev.save_failed", "err", err)
 	}
-	e.st.SaveEvents(id, e.Events())
+	evs := e.Events()
+	e.st.SaveEvents(id, EventLines(evs))
+	store.SaveEventsJSON(e.st, id, evs)
 	return r.meta
+}
+
+// setDetail sets the end detail of the result (English text and message).
+func (r *runState) setDetail(m i18n.Message) {
+	r.meta.EndDetail, r.meta.EndDetailMsg = m.String(), msgPtr(m)
 }
 
 func (r *runState) execute(ctx context.Context) error {
 	e := r.e
 	// ---- preparing ---------------------------------------------------
-	e.setState(Preparing, "経路・UPDATE生成、XDP装着、ARP/ND解決")
+	e.setState(Preparing, "msg.preparing")
 	var err error
 	if r.res, err = r.cfg.Resolve(); err != nil {
-		return fail(store.EndError, "%v", err)
+		return failErr(store.EndError, err)
 	}
 	if r.tbl, err = routegen.Generate(r.res.Specs); err != nil {
-		return fail(store.EndError, "%v", err)
+		return failErr(store.EndError, err)
 	}
 	v4, v6 := r.tbl.CountFamily()
 	e.update(func(p *Progress) { p.Total, p.TotalV4, p.TotalV6 = r.tbl.Len(), v4, v6 })
-	e.event("経路を生成しました: IPv4 %d、IPv6 %d", v4, v6)
+	e.event("ev.routes_generated", "v4", v4, "v6", v6)
 	if err := r.checkHost(); err != nil {
-		return fail(store.EndError, "%v", err)
+		return failErr(store.EndError, err)
 	}
 	sys := e.sys
 	if r.rxPort, err = probe.OpenRx(sys.Ports.A.Ifname, probe.Options{Driver: sys.Ports.A.Driver, XDPMode: sys.Ports.A.XDPMode, Queues: sys.Ports.A.Queues, UDPPort: r.cfg.Probe.DstPort}); err != nil {
-		return fail(store.EndError, "ポートA（%s）の受信準備に失敗しました: %v", sys.Ports.A.Ifname, err)
+		return fail(store.EndError, "err.engine.rx_open", "ifname", sys.Ports.A.Ifname, "err", err)
 	}
 	r.meta.PortA = r.rxPort.Info()
-	e.event("ポートA: %+v", r.meta.PortA)
+	e.event("ev.port_a", "info", fmt.Sprintf("%+v", r.meta.PortA))
 	if r.txPort, err = probe.OpenTx(sys.Ports.B.Ifname, probe.Options{Driver: sys.Ports.B.Driver, XDPMode: sys.Ports.B.XDPMode, Queues: sys.TxWorkers()}); err != nil {
-		return fail(store.EndError, "ポートB（%s）の送信準備に失敗しました: %v", sys.Ports.B.Ifname, err)
+		return fail(store.EndError, "err.engine.tx_open", "ifname", sys.Ports.B.Ifname, "err", err)
 	}
 	r.meta.PortB = r.txPort.Info()
-	e.event("ポートB: %+v", r.meta.PortB)
+	e.event("ev.port_b", "info", fmt.Sprintf("%+v", r.meta.PortB))
 	if r.meta.PortA.Driver != "afxdp" || r.meta.PortB.Driver != "afxdp" {
-		r.warn("AF_XDPを使えないポートがあり、AF_PACKETで動作しています。性能目標（200万pps）は満たせません")
+		r.warn("warn.afpacket")
 	}
 	tpl, err := r.templates()
 	if err != nil {
-		return fail(store.EndError, "%v", err)
+		return failErr(store.EndError, err)
 	}
 	r.arr = probe.NewArrivals(r.tbl, r.cfg.Probe.DstPort)
 	r.rcv = probe.StartReceiver(r.rxPort, r.arr, sys.CPU.RxCores)
 	groups, err := bgp.GroupsFromTable(r.tbl, r.cfg.BGP.LocalAS, addrOf(r.res.A4), addrOf(r.res.A6))
 	if err != nil {
-		return fail(store.EndError, "%v", err)
+		return failErr(store.EndError, err)
 	}
 	r.planSessions(groups)
 
 	// ---- bgp_wait ------------------------------------------------------
-	e.setState(BGPWait, "BGPセッションの確立を待っています")
+	e.setState(BGPWait, "msg.bgp_wait")
 	if err := r.establish(ctx); err != nil {
 		return err
 	}
 	for _, s := range r.sess {
 		opt := bgp.BuildOptions{MaxMsgLen: s.s.MaxMsgLen, FourOctetAS: s.s.FourOctetAS}
 		if s.announce, err = bgp.BuildAnnounce(s.groups, opt); err != nil {
-			return fail(store.EndError, "UPDATEの組み立てに失敗しました: %v", err)
+			return fail(store.EndError, "err.engine.update_build", "err", err)
 		}
 		if s.withdraw, err = bgp.BuildWithdraw(s.groups, opt); err != nil {
-			return fail(store.EndError, "UPDATEの組み立てに失敗しました: %v", err)
+			return fail(store.EndError, "err.engine.update_build", "err", err)
 		}
-		e.event("UPDATEを組み立てました（%s）: %d経路、%dメッセージ、%dバイト", s.cfg.PeerAddr, s.announce.Prefixes, s.announce.Messages, len(s.announce.Buf))
+		e.event("ev.update_built", "peer", s.cfg.PeerAddr, "prefixes", s.announce.Prefixes, "messages", s.announce.Messages, "bytes", len(s.announce.Buf))
 	}
 
 	// ---- precheck --------------------------------------------------------
 	if r.cfg.Test.Precheck {
-		e.setState(Precheck, "既存経路の検出（プローブを1周期送信）")
+		e.setState(Precheck, "msg.precheck")
 		if err := r.precheck(ctx, tpl); err != nil {
 			return err
 		}
 	} else {
-		r.warn("事前チェックを省略しました")
+		r.warn("warn.precheck_skipped")
 	}
 
 	// ---- measuring -------------------------------------------------------
@@ -173,10 +192,11 @@ func addrOf(p netip.Prefix) netip.Addr {
 	return netip.Addr{}
 }
 
-func (r *runState) warn(format string, a ...any) {
-	msg := fmt.Sprintf(format, a...)
-	r.meta.Warnings = append(r.meta.Warnings, msg)
-	r.e.event("警告: %s", msg)
+func (r *runState) warn(id string, kv ...any) {
+	m := i18n.M(id, kv...)
+	r.meta.Warnings = append(r.meta.Warnings, m.String())
+	r.meta.WarningsMsg = append(r.meta.WarningsMsg, m)
+	r.e.event("ev.warning", "message", m)
 }
 
 // checkHost verifies interface addresses and applies kernel settings
@@ -184,14 +204,14 @@ func (r *runState) warn(format string, a ...any) {
 func (r *runState) checkHost() error {
 	a, b := r.e.sys.Ports.A.Ifname, r.e.sys.Ports.B.Ifname
 	if a == b {
-		return errors.New("ポートAとポートBには別のインターフェースを指定してください")
+		return i18n.New("err.engine.same_port")
 	}
 	check := func(ifname string, p netip.Prefix, port string) error {
 		if !p.IsValid() {
 			return nil
 		}
 		if !probe.InterfaceHasAddr(ifname, p.Addr()) {
-			return fmt.Errorf("ポート%s（%s）にアドレス %s が設定されていません（例: ip addr add %s dev %s）", port, ifname, p.Addr(), p, ifname)
+			return i18n.New("err.engine.no_addr", "port", port, "ifname", ifname, "addr", p.Addr(), "prefix", p)
 		}
 		return nil
 	}
@@ -201,7 +221,7 @@ func (r *runState) checkHost() error {
 		port string
 	}{{a, r.res.A4, "A"}, {a, r.res.A6, "A"}, {b, r.res.B4, "B"}, {b, r.res.B6, "B"}} {
 		if _, err := net.InterfaceByName(c.ifn); err != nil {
-			return fmt.Errorf("ポート%sのインターフェース %s が見つかりません", c.port, c.ifn)
+			return i18n.New("err.engine.no_port_if", "port", c.port, "ifname", c.ifn)
 		}
 		if err := check(c.ifn, c.p, c.port); err != nil {
 			return err
@@ -214,9 +234,9 @@ func (r *runState) checkHost() error {
 		}
 		if string(old) != val+"\n" {
 			if err := os.WriteFile(path, []byte(val), 0o644); err != nil {
-				r.warn("%s を %s にできませんでした: %v", path, val, err)
+				r.warn("warn.sysctl_failed", "path", path, "value", val, "err", err)
 			} else {
-				r.e.event("%s: %s → %s", path, string(old[:len(old)-1]), val)
+				r.e.event("ev.sysctl", "path", path, "old", string(old[:len(old)-1]), "new", val)
 			}
 		}
 	}
@@ -226,7 +246,7 @@ func (r *runState) checkHost() error {
 		set(filepath.Join("/proc/sys/net/ipv4/conf", ifn, "rp_filter"), "0")
 	}
 	if v, err := os.ReadFile("/proc/sys/net/ipv4/conf/all/rp_filter"); err == nil && len(v) > 0 && v[0] == '1' {
-		r.warn("net.ipv4.conf.all.rp_filter が1（厳格）です。2（緩い）または0を推奨します")
+		r.warn("warn.rp_filter")
 	}
 	return nil
 }
@@ -244,7 +264,7 @@ func (r *runState) templates() (*templates, error) {
 		if err != nil {
 			return nil, nil, err
 		}
-		r.e.event("ゲートウェイ %s の MAC アドレス: %s", gw, mac)
+		r.e.event("ev.gateway_mac", "gw", gw, "mac", mac)
 		c := probe.TemplateConfig{SrcMAC: ifi.HardwareAddr, DstMAC: mac, Src: src.Addr(),
 			SrcPort: r.cfg.Probe.SrcPort, DstPort: r.cfg.Probe.DstPort, TestID: r.meta.TestID}
 		if m, err = probe.NewTemplate(c); err != nil {
@@ -278,8 +298,8 @@ func (r *runState) planSessions(groups []bgp.Group) {
 		s := &sess{idx: len(r.sess), cfg: base, groups: gs}
 		s.cfg.PeerAddr, s.cfg.LocalAddr, s.cfg.Families = peer, addrOf(local), fams
 		idx := s.idx
-		s.cfg.Event = func(msg string) {
-			r.e.event("[BGP %s] %s", peer, msg)
+		s.cfg.Event = func(m i18n.Message) {
+			r.e.event("ev.bgp", "peer", peer, "message", m)
 			_ = idx
 		}
 		r.sess = append(r.sess, s)
@@ -339,7 +359,7 @@ func (r *runState) establish(ctx context.Context) error {
 			bs, err := bgp.Establish(ctx, s.cfg)
 			if err != nil {
 				errs[i] = err
-				r.setSess(i, func(st *SessionStatus) { st.State, st.Detail = "down", err.Error() })
+				r.setSess(i, func(st *SessionStatus) { st.State, st.Detail, st.DetailMsg = "down", err.Error(), msgPtr(i18n.Of(err)) })
 				cancel()
 				return
 			}
@@ -354,12 +374,12 @@ func (r *runState) establish(ctx context.Context) error {
 	for i, err := range errs {
 		if err != nil {
 			if ctx.Err() == context.DeadlineExceeded {
-				return fail(store.EndError, "BGPセッション（%s）が%s以内に確立しませんでした: %v", r.sess[i].cfg.PeerAddr, establishTimeout, err)
+				return fail(store.EndError, "err.engine.establish_timeout", "peer", r.sess[i].cfg.PeerAddr, "timeout", establishTimeout, "err", err)
 			}
 			if errors.Is(err, context.Canceled) {
 				continue
 			}
-			return fail(store.EndError, "BGPセッション（%s）を確立できません: %v", r.sess[i].cfg.PeerAddr, err)
+			return fail(store.EndError, "err.engine.establish", "peer", r.sess[i].cfg.PeerAddr, "err", err)
 		}
 	}
 	if err := ctx.Err(); err != nil {
@@ -379,7 +399,7 @@ func (r *runState) precheck(ctx context.Context, t *templates) error {
 		return ctx.Err()
 	}
 	if err := snd.Err(); err != nil {
-		return fail(store.EndError, "プローブ送信エラー: %v", err)
+		return fail(store.EndError, "err.engine.probe_tx", "err", err)
 	}
 	select {
 	case <-time.After(500 * time.Millisecond): // in-flight probes
@@ -398,9 +418,9 @@ func (r *runState) precheck(ctx context.Context, t *templates) error {
 	}
 	r.meta.Precheck = pc
 	r.e.update(func(p *Progress) { p.Precheck = pc })
-	r.e.event("事前チェック: 送信 %d、到達 %d", pc.Sent, pc.Hits)
+	r.e.event("ev.precheck_result", "sent", pc.Sent, "hits", pc.Hits)
 	if pc.Hits > 0 {
-		return fail(store.EndPrecheckFailed, "DUTに既存の経路があり、経路の広報前に %d 件のプレフィックスへプローブが届きました（例: %v）。デフォルトルートや集約経路を削除してから再試験してください", pc.Hits, pc.Samples)
+		return fail(store.EndPrecheckFailed, "err.engine.precheck_hits", "hits", pc.Hits, "samples", pc.Samples)
 	}
 	return nil
 }
@@ -408,7 +428,7 @@ func (r *runState) precheck(ctx context.Context, t *templates) error {
 func (r *runState) measure(ctx context.Context, t *templates) error {
 	e := r.e
 	period := time.Duration(r.cfg.Probe.PeriodMs) * time.Millisecond
-	e.setState(Measuring, "T0：経路広報とプローブ送信を開始")
+	e.setState(Measuring, "msg.measuring")
 	r.arr.Arm(r.meta.TestID, probe.PhaseMeasure)
 	// T0: both start together, neither waits for the other (design ch.10)
 	r.t0 = clock.Now()
@@ -423,21 +443,22 @@ func (r *runState) measure(ctx context.Context, t *templates) error {
 		go func() {
 			done, err := s.s.WriteStream(s.announce)
 			if err != nil {
-				writeErr <- fmt.Errorf("UPDATE送信（%s）: %w", s.cfg.PeerAddr, err)
+				writeErr <- i18n.New("err.engine.update_write", "peer", s.cfg.PeerAddr, "err", err)
 				return
 			}
 			s.doneNs = done
 			ms := round3(float64(done-r.t0) / 1e6)
 			r.setSess(i, func(st *SessionStatus) { st.UpdateDoneMs = &ms })
-			e.event("UPDATE書き込み完了（%s）: T0+%.3fms", s.cfg.PeerAddr, ms)
+			e.event("ev.update_done", "peer", s.cfg.PeerAddr, "ms", ms)
 		}()
 	}
-	e.event("T0")
+	e.event("ev.t0")
 	timeout := time.Duration(r.cfg.Test.TimeoutSec) * time.Second
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 	total := int64(r.tbl.Len())
-	var endReason, detail string
+	var endReason string
+	var detail i18n.Message
 	sample := func() {
 		el := clock.Now() - r.t0
 		reached := r.arr.Reached()
@@ -469,10 +490,10 @@ loop:
 	for {
 		select {
 		case <-ctx.Done():
-			endReason, detail = store.EndAborted, "試験を中止しました"
+			endReason, detail = store.EndAborted, i18n.M("msg.aborted")
 			break loop
 		case err := <-writeErr:
-			endReason, detail = store.EndSessionDown, err.Error()
+			endReason, detail = store.EndSessionDown, i18n.Of(err)
 			break loop
 		case <-fast.C:
 			if r.arr.Reached() >= total {
@@ -482,21 +503,21 @@ loop:
 			for _, s := range r.sess {
 				select {
 				case <-s.s.Done():
-					endReason, detail = store.EndSessionDown, fmt.Sprintf("BGPセッション（%s）が切断されました: %v", s.cfg.PeerAddr, s.s.Err())
+					endReason, detail = store.EndSessionDown, i18n.M("err.engine.session_down", "peer", s.cfg.PeerAddr, "err", s.s.Err())
 					break loop
 				default:
 				}
 			}
 			if err := r.snd.Err(); err != nil {
-				endReason, detail = store.EndError, "プローブ送信エラー: "+err.Error()
+				endReason, detail = store.EndError, i18n.M("err.engine.probe_tx", "err", err)
 				break loop
 			}
 			if err := r.rcv.Err(); err != nil {
-				endReason, detail = store.EndError, "プローブ受信エラー: "+err.Error()
+				endReason, detail = store.EndError, i18n.M("err.engine.probe_rx", "err", err)
 				break loop
 			}
 			if time.Duration(clock.Now()-r.t0) > timeout {
-				endReason, detail = store.EndTimeout, fmt.Sprintf("タイムアウト（%d秒）: 未到達 %d", r.cfg.Test.TimeoutSec, total-r.arr.Reached())
+				endReason, detail = store.EndTimeout, i18n.M("err.engine.timeout", "sec", r.cfg.Test.TimeoutSec, "unreached", total-r.arr.Reached())
 				break loop
 			}
 		case <-tick.C:
@@ -504,7 +525,7 @@ loop:
 		}
 	}
 	endNs := clock.Now()
-	e.event("計測終了: %s %s（到達 %d / %d）", endReason, detail, r.arr.Reached(), total)
+	e.event("ev.measure_end", "reason", i18n.M("end."+endReason), "detail", detail, "reached", r.arr.Reached(), "total", total)
 	r.snd.Stop()
 	// keep receiving for one more period, then close (design ch.10)
 	if endReason != store.EndAborted {
@@ -513,7 +534,10 @@ loop:
 	r.arr.Disarm()
 	sample()
 	r.collect(endNs)
-	r.meta.EndReason, r.meta.EndDetail = endReason, detail
+	r.meta.EndReason = endReason
+	if !detail.IsZero() {
+		r.setDetail(detail)
+	}
 	if endReason == store.EndAborted {
 		return ctx.Err()
 	}
@@ -538,21 +562,21 @@ func (r *runState) collect(endNs int64) {
 	r.meta.Probe = store.ProbeStats{Sent: r.snd.Sent(), Received: c.Received, Duplicate: c.Duplicate, Stale: c.Stale,
 		Invalid: c.Invalid, NotProbe: c.NotProbe, Drops: r.rxPort.Drops(), LatePeriods: late, MaxLagMs: round3(float64(lag) / 1e6)}
 	if late > 0 {
-		r.warn("プローブ送信が周期内に終わらなかった周期が %d 回ありました（最大遅れ %.1fms）", late, float64(lag)/1e6)
+		r.warn("warn.late_periods", "late", late, "lag", float64(lag)/1e6)
 	}
 	if r.meta.Probe.Drops > 0 {
-		r.warn("受信側で %d パケットの取りこぼしがありました", r.meta.Probe.Drops)
+		r.warn("warn.rx_drops", "drops", r.meta.Probe.Drops)
 	}
 	if err := e.st.SaveArrivals(r.meta.ID, r.arr.First, r.arr.Last, r.arr.Count, r.t0); err != nil {
-		r.warn("arrivals.bin の保存に失敗しました: %v", err)
+		r.warn("warn.save_failed", "file", "arrivals.bin", "err", err)
 	} else {
 		r.meta.HasArrivals = true
 	}
 	if err := e.st.SaveCurve(r.meta.ID, &a.Curve); err != nil {
-		r.warn("curve.csv の保存に失敗しました: %v", err)
+		r.warn("warn.save_failed", "file", "curve.csv", "err", err)
 	}
 	if err := e.st.SaveMeta(r.meta); err != nil {
-		r.warn("meta.json の保存に失敗しました: %v", err)
+		r.warn("warn.save_failed", "file", "meta.json", "err", err)
 	}
 	_ = endNs
 }
@@ -571,12 +595,13 @@ func (r *runState) finish(ctx context.Context) {
 			for _, f := range s.cfg.Families {
 				sr.Families = append(sr.Families, f.String())
 			}
-			sr.Down = "確立せず"
+			m := i18n.M("msg.not_established")
+			sr.Down, sr.DownMsg = m.String(), &m
 			r.meta.Sessions = append(r.meta.Sessions, sr)
 		}
 		_ = i
 	}
-	e.setState(Finishing, "結果保存・経路の取り消し")
+	e.setState(Finishing, "msg.finishing")
 	announced := r.t0 != 0
 	if announced && r.cfg.Test.Withdraw {
 		for _, s := range r.sess {
@@ -584,9 +609,9 @@ func (r *runState) finish(ctx context.Context) {
 				continue
 			}
 			if _, err := s.s.WriteStream(s.withdraw); err != nil {
-				e.event("経路の取り消しに失敗しました（%s）: %v", s.cfg.PeerAddr, err)
+				e.event("ev.withdraw_failed", "peer", s.cfg.PeerAddr, "err", err)
 			} else {
-				e.event("経路を取り消しました（%s）: %d経路", s.cfg.PeerAddr, s.withdraw.Prefixes)
+				e.event("ev.withdrawn", "peer", s.cfg.PeerAddr, "prefixes", s.withdraw.Prefixes)
 			}
 		}
 	}
@@ -604,7 +629,8 @@ func (r *runState) finish(ctx context.Context) {
 		for left := r.cfg.Test.CooldownSec; left > 0; left-- {
 			e.update(func(p *Progress) {
 				p.CooldownLeft = left
-				p.Message = fmt.Sprintf("次の試験までの待ち時間 残り%d秒", left)
+				m := i18n.M("msg.cooldown", "left", left)
+				p.Message, p.MessageMsg = m.String(), &m
 			})
 			select {
 			case <-ctx.Done():
@@ -621,7 +647,7 @@ func (r *runState) finish(ctx context.Context) {
 			s.s.Close(true)
 		}
 	}
-	e.event("試験 %s を終了しました", r.meta.ID)
+	e.event("ev.test_end", "id", r.meta.ID)
 }
 
 func sessionResult(s *sess, t0 int64) store.SessionResult {
@@ -640,7 +666,7 @@ func sessionResult(s *sess, t0 int64) store.SessionResult {
 		sr.UpdateDoneMs = &v
 	}
 	if err := s.s.Err(); err != nil {
-		sr.Down = err.Error()
+		sr.Down, sr.DownMsg = err.Error(), msgPtr(i18n.Of(err))
 	}
 	return sr
 }
