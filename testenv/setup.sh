@@ -1,17 +1,17 @@
 #!/bin/bash
-# RouteVolley 簡易テスト環境（設計書14章）
+# RouteVolley test environment (design document ch.14)
 #
-# network namespace「rv-dut」の中で FRRouting を疑似DUTとして動かし、
-# テスタ（ルート名前空間）と veth ペアで接続する。
+# Runs FRRouting as a pseudo DUT in the network namespace "rv-dut" and
+# connects it to the tester (root namespace) with veth pairs.
 #
-#   テスタ rvA (192.0.2.1/30, 2001:db8:a::1/64)  ── dutA (192.0.2.2, 2001:db8:a::2)  ┐
+#   tester rvA (192.0.2.1/30, 2001:db8:a::1/64)  ── dutA (192.0.2.2, 2001:db8:a::2)  ┐
 #                                                                                 FRR (AS65000)
-#   テスタ rvB (198.51.100.1/30, 2001:db8:b::1/64) ── dutB (198.51.100.2, 2001:db8:b::2) ┘
+#   tester rvB (198.51.100.1/30, 2001:db8:b::1/64) ── dutB (198.51.100.2, 2001:db8:b::2) ┘
 #
-# veth上のAF_XDPはコピーモードになるため、この環境は機能の確認用（10万経路程度まで）。
+# AF_XDP on veth runs in copy mode, so this environment is for functional checks (up to about 100,000 routes).
 #
-# 使い方: sudo testenv/setup.sh up | down | status
-# 必要なもの: iproute2、frr（apt install frr）
+# Usage: sudo testenv/setup.sh up | down | status
+# Requires: iproute2, frr (apt install frr)
 set -euo pipefail
 
 NS=rv-dut
@@ -21,15 +21,15 @@ RUNDIR=/var/run/frr/$FRRNS
 FRRBIN=${FRRBIN:-/usr/lib/frr}
 LOCAL_AS=${LOCAL_AS:-65001}
 DUT_AS=${DUT_AS:-65000}
-A4=${A4:-192.0.2}        # ポートA側 /30 の先頭3オクテット（.1 テスタ、.2 DUT）
-B4=${B4:-198.51.100}     # ポートB側
+A4=${A4:-192.0.2}        # first 3 octets of the port A side /30 (.1 tester, .2 DUT)
+B4=${B4:-198.51.100}     # port B side
 
-need() { command -v "$1" >/dev/null || { echo "$1 が見つかりません（$2）" >&2; exit 1; }; }
+need() { command -v "$1" >/dev/null || { echo "$1 not found ($2)" >&2; exit 1; }; }
 
 up() {
   need ip "apt install iproute2"
-  [ -x "$FRRBIN/zebra" ] || { echo "FRRouting が見つかりません（apt install frr）" >&2; exit 1; }
-  if ip netns list | grep -qw "$NS"; then echo "既に作成済みです（先に down してください）" >&2; exit 1; fi
+  [ -x "$FRRBIN/zebra" ] || { echo "FRRouting not found (apt install frr)" >&2; exit 1; }
+  if ip netns list | grep -qw "$NS"; then echo "Already set up (run down first)" >&2; exit 1; fi
 
   ip netns add "$NS"
   ip link add rvA type veth peer name dutA
@@ -79,10 +79,10 @@ EOF
   chown -R frr:frr "$FRRDIR" "$RUNDIR" 2>/dev/null || true
   ip netns exec "$NS" "$FRRBIN/zebra" -d -N "$FRRNS" -f "$FRRDIR/zebra.conf" -i "$RUNDIR/zebra.pid"
   ip netns exec "$NS" "$FRRBIN/bgpd" -d -N "$FRRNS" -f "$FRRDIR/bgpd.conf" -i "$RUNDIR/bgpd.pid"
-  echo "テスト環境を作成しました。"
-  echo "  システム設定: testenv/config.yaml（ports.a=rvA、ports.b=rvB）"
-  echo "  試験設定例:   testenv/test-frr.json"
-  echo "  BGPの確認:    sudo testenv/setup.sh status"
+  echo "Test environment created."
+  echo "  System configuration: testenv/config.yaml (ports.a=rvA, ports.b=rvB)"
+  echo "  Example test:         testenv/test-frr.json"
+  echo "  BGP status:           sudo testenv/setup.sh status"
 }
 
 down() {
@@ -94,19 +94,19 @@ down() {
   ip link del rvB 2>/dev/null || true
   ip netns del "$NS" 2>/dev/null || true
   rm -rf "$RUNDIR"
-  echo "テスト環境を削除しました。"
+  echo "Test environment removed."
 }
 
 status() {
-  ip -br addr show rvA 2>/dev/null || echo "rvA がありません"
-  ip -br addr show rvB 2>/dev/null || echo "rvB がありません"
+  ip -br addr show rvA 2>/dev/null || echo "rvA does not exist"
+  ip -br addr show rvB 2>/dev/null || echo "rvB does not exist"
   ip netns exec "$NS" vtysh -N "$FRRNS" -c "show bgp summary" || true
-  ip netns exec "$NS" sh -c 'echo "DUTのFIB: IPv4 $(ip -4 route | wc -l) 経路、IPv6 $(ip -6 route | wc -l) 経路"'
+  ip netns exec "$NS" sh -c 'echo "DUT FIB: IPv4 $(ip -4 route | wc -l) routes, IPv6 $(ip -6 route | wc -l) routes"'
 }
 
 case "${1:-}" in
   up) up ;;
   down) down ;;
   status) status ;;
-  *) echo "使い方: sudo $0 up | down | status" >&2; exit 2 ;;
+  *) echo "Usage: sudo $0 up | down | status" >&2; exit 2 ;;
 esac

@@ -1,13 +1,13 @@
-# RouteVolley システム設定（/etc/routevolley/config.yaml）
+# RouteVolley system configuration (/etc/routevolley/config.yaml)
 web:
-  listen: "0.0.0.0:8080"          # Web画面とAPIの待ち受け（初版は認証なし。社内ネットワーク限定で使う）
-data_dir: "/var/lib/routevolley"  # 試験結果・プロファイルの保存先
+  listen: "0.0.0.0:8080"          # Web UI and API (no authentication in this version: use only on a trusted network)
+data_dir: "/var/lib/routevolley"  # where test results and profiles are saved
 ports:
-  # driver:   auto（AF_XDP→だめならAF_PACKET）/ afxdp / afpacket
-  # xdp_mode: auto（ネイティブ＋ゼロコピー→コピー→汎用）/ zerocopy / copy / generic
-  # queues:   ポートA = 受信に使うキュー数（0 = 全キュー）、ポートB = 送信ワーカー数（0 = tx_cores の数）
-  a: { ifname: "ens1f0", driver: "auto", xdp_mode: "auto", queues: 0 }   # BGP＋プローブ受信
-  b: { ifname: "ens1f1", driver: "auto", xdp_mode: "auto", queues: 0 }   # プローブ送信
+  # driver:   auto (AF_XDP, falling back to AF_PACKET) / afxdp / afpacket
+  # xdp_mode: auto (native + zero-copy, then copy, then generic) / zerocopy / copy / generic
+  # queues:   port A = receive queues to use (0 = all), port B = transmit workers (0 = number of tx_cores)
+  a: { ifname: "ens1f0", driver: "auto", xdp_mode: "auto", queues: 0 }   # BGP + probe reception
+  b: { ifname: "ens1f1", driver: "auto", xdp_mode: "auto", queues: 0 }   # probe transmission
 cpu:
-  tx_cores: [2, 3]   # プローブ送信に専用で使うCPU
-  rx_cores: [4, 5]   # プローブ受信に専用で使うCPU
+  tx_cores: [2, 3]   # CPUs dedicated to probe transmission
+  rx_cores: [4, 5]   # CPUs dedicated to probe reception
