@@ -26,8 +26,9 @@
   2026-12-05 にユーザーと見直して、次のように決めた（理由は README「設計書との差分」）:
   - 差し替えた: XDPプログラムの読み込み → cilium/ebpf（asm、clang不要）、YAML → go.yaml.in/yaml/v3、WebSocket → coder/websocket、グラフ → Apache ECharts（npm＋esbuild）
   - 残した: AF_XDP 本体（slavc/xdp は機能不足）、結果一覧の meta.json 走査（SQLiteはF-17で件数が増えるときに再検討）、Web画面のフレームワークなし（Reactは画面が増えるときに再検討）
-- **Git の状態**: PR #1（ライブラリ差し替え）、PR #2（README 更新・ライセンス同梱・英語版 README）、PR #3（事前チェックで停止したときの終了メッセージ）は main にマージ済み。マージ済みのブランチは削除済み。
-  英語・日本語の2言語対応は `feature/i18n` ブランチ（2026-12-11 時点で未マージ・未push。main へのマージと push はユーザーの確認を取ってから）
+- **Git の状態**: PR #1（ライブラリ差し替え）、PR #2（README 更新・ライセンス同梱・英語版 README）、PR #3（事前チェックで停止したときの終了メッセージ）、
+  PR #4（検証機での確認結果）、PR #5（英語・日本語の2言語対応）は main にマージ済み。`feature/i18n` ブランチはまだ残っている（ローカル・リモートとも）。
+  検証機の `~/RouteVolley` は PR #5 マージ後の main（8e277d8）でビルド済み（2026-12-11）
 - macOS でも `go vet` / `go test` が通る（probe の Linux 専用部分はビルドタグで分け、他OSでは `probe_other.go` のスタブがエラーを返す。fakedut は Linux 専用）
 - 確認済み（2026-12-11、検証機。詳細は README「開発環境で確認したこと」）: `go vet` / `go test`、cilium/ebpf 版XDPプログラム（`XDPFilter`）、lo での AF_XDP（`Loopback`）、
   fakedut 相手の IPv4 5万＋IPv6 5万経路の試験と V-05（`-default`）・V-06（`-reject`）、`testenv/setup.sh`（FRR 8.4.4）で V-03（5万＋5万）と取り消し、FRR 相手の10回連続実行（V-07）
