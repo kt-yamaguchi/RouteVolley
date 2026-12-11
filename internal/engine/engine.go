@@ -92,12 +92,13 @@ type Status struct {
 	Progress   Progress       `json:"progress"`
 	Live       []LivePoint    `json:"live"`
 	Ports      []PortStatus   `json:"ports"`
+	Inject     InjectStatus   `json:"inject"`
 	LastResult *store.Summary `json:"last_result,omitempty"`
 }
 
 // Message is pushed to WebSocket subscribers.
 type Message struct {
-	Type string `json:"type"` // progress / event / done
+	Type string `json:"type"` // progress / event / done / inject / inject_event
 	Data any    `json:"data"`
 }
 
@@ -153,13 +154,20 @@ type Engine struct {
 	runDone  chan struct{}
 	lastMeta *store.Meta
 
+	// Route injection (inject.go). injRun is set while an injection is
+	// running; together with the test state it keeps port A to one user.
+	inj      InjectStatus
+	injRun   *injector
+	injHooks injectHooks
+
 	subMu sync.Mutex
 	subs  map[chan Message]struct{}
 }
 
 // New creates an engine.
 func New(sys *config.System, st *store.Store, version string) *Engine {
-	return &Engine{sys: sys, st: st, version: version, prog: Progress{State: Idle}, subs: map[chan Message]struct{}{}}
+	return &Engine{sys: sys, st: st, version: version, prog: Progress{State: Idle}, inj: InjectStatus{State: InjStopped},
+		subs: map[chan Message]struct{}{}}
 }
 
 // System returns the system configuration.
@@ -239,6 +247,7 @@ func (e *Engine) Status() Status {
 	s := Status{Version: e.version, Progress: e.progress()}
 	e.mu.Lock()
 	s.Live = append([]LivePoint{}, e.live...)
+	s.Inject = e.injSnapshot()
 	e.mu.Unlock()
 	s.Ports = []PortStatus{portStatus("A", e.sys.Ports.A.Ifname), portStatus("B", e.sys.Ports.B.Ifname)}
 	if list, err := e.st.List(); err == nil && len(list) > 0 {
@@ -296,6 +305,10 @@ func (e *Engine) Start(cfg config.TestConfig) (string, error) {
 	if e.prog.State != Idle || e.runDone != nil {
 		e.mu.Unlock()
 		return "", ErrBusy
+	}
+	if e.injRun != nil {
+		e.mu.Unlock()
+		return "", ErrInjectRunning
 	}
 	id, err := e.st.NewID(time.Now())
 	if err != nil {
