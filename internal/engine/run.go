@@ -525,7 +525,7 @@ loop:
 		}
 	}
 	endNs := clock.Now()
-	e.event("ev.measure_end", "reason", i18n.M("end."+endReason), "detail", detail, "reached", r.arr.Reached(), "total", total)
+	e.event("ev.measure_end", "reason", i18n.WithDetail(i18n.M("end."+endReason), detail), "reached", r.arr.Reached(), "total", total)
 	r.snd.Stop()
 	// keep receiving for one more period, then close (design ch.10)
 	if endReason != store.EndAborted {

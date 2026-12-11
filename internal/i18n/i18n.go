@@ -126,6 +126,15 @@ func M(id string, kv ...any) Message {
 // Raw wraps a text that has no catalog entry.
 func Raw(text string) Message { return M(RawID, "text", text) }
 
+// WithDetail joins an end reason and its detail ("Timeout Timeout (300 s): ..."),
+// or returns the reason alone when there is no detail.
+func WithDetail(reason, detail Message) Message {
+	if detail.IsZero() {
+		return reason
+	}
+	return M("msg.reason_detail", "reason", reason, "detail", detail)
+}
+
 func normalize(v any) any {
 	switch x := v.(type) {
 	case nil:

@@ -189,11 +189,13 @@ func report(st *store.Store, m *store.Meta) error {
 		}
 		return i18n.FormatNumber(*v, 3) + " ms"
 	}
-	detail := m.EndDetail
+	var detail i18n.Message
 	if m.EndDetailMsg != nil {
-		detail = m.EndDetailMsg.Text(lang)
+		detail = *m.EndDetailMsg
+	} else if m.EndDetail != "" {
+		detail = i18n.Raw(m.EndDetail)
 	}
-	fmt.Println("\n" + tr("cli.run.summary", "id", m.ID, "reason", i18n.M("end."+m.EndReason), "detail", detail))
+	fmt.Println("\n" + tr("cli.run.summary", "id", m.ID, "reason", i18n.WithDetail(i18n.M("end."+m.EndReason), detail)))
 	x := m.Metrics
 	if m.EndReason == store.EndPrecheckFailed {
 		// Measurement never started, so the metrics are all empty.
