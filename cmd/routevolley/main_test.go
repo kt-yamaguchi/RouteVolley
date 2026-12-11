@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/kt-yamaguchi/routevolley/internal/i18n"
 	"github.com/kt-yamaguchi/routevolley/internal/store"
 )
 
@@ -12,21 +13,27 @@ func TestEndError(t *testing.T) {
 		t.Fatalf("all_reached: got %v, want nil", err)
 	}
 	cases := map[string]string{
-		store.EndPrecheckFailed: "事前チェックでDUTの既存経路を検出したため、計測を開始しませんでした（precheck_failed）",
-		store.EndTimeout:        "タイムアウトまでに全プレフィックスに到達しませんでした（timeout）",
-		store.EndAborted:        "試験を中止しました（aborted）",
-		store.EndSessionDown:    "BGPセッションが切断されたため、試験を終了しました（session_down）",
-		store.EndError:          "エラーのため、試験を終了しました（error）",
-		"unknown":               "全プレフィックスに到達しませんでした（unknown）",
+		store.EndPrecheckFailed: "cli.end.precheck_failed",
+		store.EndTimeout:        "cli.end.timeout",
+		store.EndAborted:        "cli.end.aborted",
+		store.EndSessionDown:    "cli.end.session_down",
+		store.EndError:          "cli.end.error",
+		"unknown":               "cli.end.other",
 	}
 	for reason, want := range cases {
 		err := endError(reason)
-		if err == nil || err.Error() != want {
-			t.Errorf("%s: got %v, want %q", reason, err, want)
+		if err == nil || i18n.ID(err) != want {
+			t.Errorf("%s: got %v (%s), want %s", reason, err, i18n.ID(err), want)
+		}
+		// the end reason code is shown in both languages
+		for _, l := range i18n.Langs {
+			if !strings.HasSuffix(i18n.Localize(err, l), reason+")") && !strings.HasSuffix(i18n.Localize(err, l), reason+"）") {
+				t.Errorf("%s (%s): %q does not end with the reason", reason, l, i18n.Localize(err, l))
+			}
 		}
 	}
 	// The precheck message must not claim that prefixes were unreachable.
-	if strings.Contains(endError(store.EndPrecheckFailed).Error(), "到達しませんでした") {
+	if strings.Contains(endError(store.EndPrecheckFailed).Error(), "not reached") {
 		t.Error("precheck_failed message still says prefixes were not reached")
 	}
 }
