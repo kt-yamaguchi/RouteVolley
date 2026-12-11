@@ -41,6 +41,7 @@ var (
 	noTester = flag.Bool("no-tester-addr", false, "do not set addresses on the tester side veths")
 	netA     = flag.String("net-a", "192.0.2.0/30", "IPv4 subnet on the port A side (tester .1, DUT .2)")
 	netB     = flag.String("net-b", "198.51.100.0/30", "IPv4 subnet on the port B side (tester .1, DUT .2)")
+	showAttr = flag.Bool("show-attrs", false, "log AS_PATH, COMMUNITY and LARGE_COMMUNITY whenever they change, and the prefix length counts at the end of a session")
 )
 
 // setPlan replaces the IPv4 addresses of the plan with -net-a / -net-b.
@@ -292,6 +293,9 @@ func peer(c net.Conn, f *fib) {
 	log.Printf("BGP Established: AS%d（%s）", o.AS, c.RemoteAddr())
 	adds, dels := 0, 0
 	last := time.Now()
+	var attrs attrLog
+	attrs.four = o.FourOctetAS
+	defer attrs.lengths()
 	for {
 		typ, body, err := readMsg(c)
 		if err != nil {
@@ -310,19 +314,23 @@ func peer(c net.Conn, f *fib) {
 			}
 			rest := body[2+wl:]
 			al := int(binary.BigEndian.Uint16(rest))
-			attrs := rest[2 : 2+al]
+			pa := rest[2 : 2+al]
+			if *showAttr {
+				attrs.update(pa)
+			}
 			for _, p := range nlri(rest[2+al:], false) {
 				f.add(p)
 				adds++
+				attrs.count(p)
 			}
-			for len(attrs) > 3 {
-				fl, t := attrs[0], attrs[1]
-				vl, off := int(attrs[2]), 3
+			for len(pa) > 3 {
+				fl, t := pa[0], pa[1]
+				vl, off := int(pa[2]), 3
 				if fl&0x10 != 0 {
-					vl, off = int(binary.BigEndian.Uint16(attrs[2:])), 4
+					vl, off = int(binary.BigEndian.Uint16(pa[2:])), 4
 				}
-				v := attrs[off : off+vl]
-				attrs = attrs[off+vl:]
+				v := pa[off : off+vl]
+				pa = pa[off+vl:]
 				switch t {
 				case 14:
 					afi := binary.BigEndian.Uint16(v)
@@ -330,6 +338,7 @@ func peer(c net.Conn, f *fib) {
 					for _, p := range nlri(v[4+nhl+1:], afi == 2) {
 						f.add(p)
 						adds++
+						attrs.count(p)
 					}
 				case 15:
 					afi := binary.BigEndian.Uint16(v)
