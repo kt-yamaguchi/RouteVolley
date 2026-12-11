@@ -665,7 +665,7 @@ async function injectView(): Promise<Cleanup> {
     if (err) msgs.push(`<div class="notice err">${esc(t("ui.inj.last_error", { at: dt(s.error_at ?? undefined) }))}<br>${esc(err)}</div>`);
     $("#inj-msg").innerHTML = msgs.join("");
     $("#inj-figs").innerHTML = `
-      <div class="fig big"><div class="v">${esc(injLabel(s.state))}</div><div class="k">${esc(t("ui.inj.state"))}</div></div>
+      <div class="fig"><div class="v">${esc(injLabel(s.state))}</div><div class="k">${esc(t("ui.inj.state"))}</div></div>
       <div class="fig"><div class="v">${fmtInt(s.advertised)} / ${fmtInt(s.total)}</div><div class="k">${esc(t("ui.inj.advertised"))}</div></div>
       <div class="fig"><div class="v">${ms(s.update_done_ms)}</div><div class="k">${esc(t("ui.inj.update_time"))}</div></div>
       <div class="fig"><div class="v">${running && s.elapsed_ms > 0 ? fmtSec(s.elapsed_ms) : "—"}</div><div class="k">${esc(t("ui.inj.elapsed"))}</div></div>
