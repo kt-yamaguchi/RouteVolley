@@ -70,3 +70,31 @@ func TestXDPFilter(t *testing.T) {
 		}
 	}
 }
+
+// TestXDPPassProgram checks that the program attached to the TX port hands
+// every frame to the kernel. Needs root.
+func TestXDPPassProgram(t *testing.T) {
+	prog, err := loadXDPPassProgram()
+	if errors.Is(err, os.ErrPermission) || errors.Is(err, ebpf.ErrNotSupported) {
+		t.Skipf("needs root and BPF support: %v", err)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer prog.Close()
+	t4, _ := templates(t, 1, 0)
+	var d [16]byte
+	tb := table(t)
+	ProbeDst(&tb.Prefixes[0], &d)
+	b := make([]byte, 128)
+	frame := b[:t4.Write(b, &d, 0, 0, 0)]
+	for _, f := range [][]byte{frame, frame[:EthLen]} {
+		got, err := prog.Run(&ebpf.RunOptions{Data: f})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != xdpPass {
+			t.Errorf("action %d, want XDP_PASS (%d)", got, xdpPass)
+		}
+	}
+}

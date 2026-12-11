@@ -183,6 +183,7 @@
  "err.probe.ring_size": "Failed to set a ring size: {err}",
  "err.probe.socket_filter": "Failed to set the socket filter: {err}",
  "err.probe.tx_timeout": "Timed out waiting for transmit completion",
+ "err.probe.tx_wakeup": "Cannot start transmitting on TX queue {queue}: {err} (the driver may not support AF_XDP zero-copy transmit; set xdp_mode of port B to copy in the system settings)",
  "err.probe.umem_alloc": "Failed to allocate the UMEM: {err}",
  "err.probe.umem_reg": "Failed to register the UMEM: {err}",
  "err.probe.unknown_driver": "Unknown driver \"{driver}\"",
