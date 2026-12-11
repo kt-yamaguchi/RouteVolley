@@ -3,6 +3,17 @@
 ルータ（DUT）のBGP経路学習性能（データプレーン収束時間）を計測するOSSツール。
 利用者向けの説明は README.md（英語、主版）と README.ja.md（日本語）。このファイルは開発を続けるための前提・経緯・注意点。
 
+## 環境固有の情報（CLAUDE.local.md）
+
+内部アドレスや検証機での運用など、GitHub に公開しない情報は CLAUDE.local.md に書く（Git 管理外。CLAUDE.md・README・コミット・PR には書かない）。
+原本は iCloud Drive の `RouteVolley/CLAUDE.local.md` で、Mac mini・MacBook のクローンからシンボリックリンクで参照する。無い Mac では次のようにする:
+
+```sh
+cd ~/src/RouteVolley
+ln -s ~/Library/Mobile\ Documents/com~apple~CloudDocs/RouteVolley/CLAUDE.local.md CLAUDE.local.md
+grep -qx CLAUDE.local.md .git/info/exclude || echo CLAUDE.local.md >> .git/info/exclude   # .gitignore ではなくクローンごとの除外
+```
+
 ## 設計書
 
 設計書は claude.ai の Claude Doc（https://claude.ai/artifact/99uj2khaykiPHhMhTmkz9f）にある。Claude Code からは読めないことが多い（artifacts のツールでは Claude Doc の本文を返さない）ので、必要ならユーザーに Markdown で貼ってもらう。
@@ -53,10 +64,11 @@
 
 - SSH の接続名 `bgptester`（ユーザーの `~/.ssh/config` に登録済み）。Ubuntu 24.04.5、カーネル 6.8、Xeon Silver 4110 ×2（32コア、NUMA 2ノード）、メモリ 256GB
 - ポートA = `enp59s0f0`、ポートB = `enp59s0f1`（Intel X550、ixgbe、10GBASE-T、32キュー、NUMA node0 → 偶数コアを使う）。2026-12-11 時点で未配線（リンクダウン）
-- 管理用は `eno1`。**管理用インターフェースにはXDP・設定変更をしない。** Web画面は認証がないので `0.0.0.0` で待ち受けず、
-  `127.0.0.1` のまま Mac から `ssh -N -L 8080:127.0.0.1:8080 bgptester` で見る
+- 管理用は `eno1`。**管理用インターフェースにはXDP・設定変更をしない。** Web画面は認証がないので `0.0.0.0` で待ち受けない。
+  Webコンソールは内部NW側のインターフェースのアドレスだけで待ち受けて常時動かしている（アドレス・設定ファイル・起動手順は CLAUDE.local.md）。
+  testenv の設定（`127.0.0.1`）で起動したときは、Mac から `ssh -N -L 8080:127.0.0.1:8080 bgptester` で見る
 - Go は公式版を `/usr/local/go`（`/etc/profile.d/go.sh` で PATH を追加）。sudo で go test するときは `sudo env PATH=$PATH GOCACHE=$HOME/.cache/go-build GOMODCACHE=$HOME/go/pkg/mod go test ...`
-- コードは Mac のクローンから `rsync -az --delete --exclude bin --exclude web/node_modules ./ bgptester:RouteVolley/` で `~/RouteVolley` に送る（検証機は git clone していない）
+- コードは Mac のクローンから `rsync -az --delete --exclude bin --exclude web/node_modules --exclude CLAUDE.local.md ./ bgptester:RouteVolley/` で `~/RouteVolley` に送る（検証機は git clone していない）
 - 試験結果は `/tmp/routevolley-data`（testenv の設定）。FRR は 2026-12-11 にユーザーの指示でパッケージごと削除した。`testenv/setup.sh` を使うときは `apt install frr` から
 
 ## 構成
