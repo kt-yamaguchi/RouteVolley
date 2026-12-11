@@ -5,6 +5,7 @@ import * as echarts from "echarts/core";
 import { LineChart as ELine } from "echarts/charts";
 import { AriaComponent, DataZoomComponent, GraphicComponent, GridComponent, ToolboxComponent, TooltipComponent } from "echarts/components";
 import { CanvasRenderer } from "echarts/renderers";
+import { fmtInt, fmtNum, NBSP, t } from "./i18n.js";
 
 echarts.use([ELine, AriaComponent, DataZoomComponent, GraphicComponent, GridComponent, ToolboxComponent, TooltipComponent, CanvasRenderer]);
 
@@ -27,13 +28,9 @@ export interface ChartOptions {
   fileName?: string; // PNG file name without extension
 }
 
-export function fmtInt(n: number): string {
-  return Math.round(n).toLocaleString("ja-JP");
-}
-
 export function fmtSec(ms: number): string {
   const s = ms / 1000;
-  return s >= 100 ? s.toFixed(0) + "秒" : s >= 10 ? s.toFixed(1) + "秒" : s.toFixed(2) + "秒";
+  return fmtNum(s, s >= 100 ? 0 : s >= 10 ? 1 : 2) + NBSP + "s";
 }
 
 // Value of a cumulative series at time ms (last point at or before ms).
@@ -63,7 +60,7 @@ export class LineChart {
     const v = (name: string, fb: string) => css.getPropertyValue(name).trim() || fb;
     const ink = v("--ink", "#1c2633"), ink2 = v("--ink-2", "#4a5666"), line2 = v("--line-2", "#e6eaee");
     const font = css.fontFamily;
-    const label = series.map((s) => s.name).join("、");
+    const label = series.map((s) => s.name).join(", ");
     const hasData = series.some((s) => s.xs.length > 0);
     const yOf = (s: Series, y: number) => (opt.ratio ? (s.total > 0 ? (100 * y) / s.total : 0) : y);
     let yMax = 0;
@@ -72,11 +69,11 @@ export class LineChart {
     const option: echarts.EChartsCoreOption = {
       animation: false,
       textStyle: { fontFamily: font, color: ink2 },
-      aria: { enabled: true, label: { description: `到達済みプレフィックス数の累積グラフ（${label || "データなし"}）` } },
+      aria: { enabled: true, label: { description: t("ui.chart.aria", { series: label || t("ui.chart.no_series") }) } },
       grid: { left: 12, right: 20, top: opt.explore ? 36 : 14, bottom: opt.explore ? 64 : 30, containLabel: true },
       xAxis: {
         type: "value", min: 0, max: hasData ? (opt.xMaxMs ?? "dataMax") : (opt.xMaxMs ?? 1000),
-        name: "T0からの経過時間", nameLocation: "end", nameGap: 8,
+        name: t("ui.chart.x_axis"), nameLocation: "end", nameGap: 8,
         nameTextStyle: { color: ink2, align: "right", verticalAlign: "top", padding: [22, 0, 0, 0] },
         axisLabel: { color: ink2, formatter: (x: number) => fmtSec(x), hideOverlap: true },
         axisLine: { lineStyle: { color: line2 } }, axisTick: { show: false },
@@ -99,7 +96,7 @@ export class LineChart {
           const rows = [`<div style="opacity:.75">T0+${fmtSec(ms)}</div>`];
           for (const s of this.series) {
             const y = valueAt(s, ms);
-            const pct = s.total ? ` (${((100 * y) / s.total).toFixed(1)}%)` : "";
+            const pct = s.total ? ` (${fmtNum((100 * y) / s.total, 1)}%)` : "";
             rows.push(`<div><span style="display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:6px;background:${s.color}"></span>${escapeHTML(s.name)}: ${fmtInt(y)}${pct}</div>`);
           }
           return rows.join("");
@@ -109,9 +106,9 @@ export class LineChart {
         right: 8, top: 0, itemSize: 15,
         iconStyle: { borderColor: ink2 },
         feature: {
-          dataZoom: { yAxisIndex: "none", title: { zoom: "範囲を選んで拡大", back: "拡大を1段戻す" } },
-          restore: { title: "元の表示に戻す" },
-          saveAsImage: { title: "PNGで保存", name: opt.fileName ?? "routevolley-curve", pixelRatio: 2, backgroundColor: "#fff" },
+          dataZoom: { yAxisIndex: "none", title: { zoom: t("ui.chart.zoom"), back: t("ui.chart.zoom_back") } },
+          restore: { title: t("ui.chart.restore") },
+          saveAsImage: { title: t("ui.chart.save_png"), name: opt.fileName ?? "routevolley-curve", pixelRatio: 2, backgroundColor: "#fff" },
         },
       } : { show: false },
       dataZoom: opt.explore ? [
@@ -121,7 +118,7 @@ export class LineChart {
       ] : [],
       graphic: hasData ? [] : [{
         type: "text", left: "center", top: "middle",
-        style: { text: opt.emptyText ?? "データがありません", fill: ink2, font: `14px ${font}` },
+        style: { text: opt.emptyText ?? t("ui.chart.no_data"), fill: ink2, font: `14px ${font}` },
       }],
       series: series.map((s) => ({
         type: "line", name: s.name, step: "end", showSymbol: false, silent: true,

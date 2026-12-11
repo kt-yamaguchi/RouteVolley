@@ -1,4 +1,4 @@
-RouteVolley に含まれるサードパーティのソフトウェアとライセンス
+Third-party software included in RouteVolley and its licenses
 
 ==============================================================================
 echarts 6.1.0 (npm)

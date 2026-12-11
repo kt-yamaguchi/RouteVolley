@@ -1,306 +1,329 @@
 # RouteVolley
 
-日本語 | [English](README.en.md)
+日本語: [README.ja.md](README.ja.md)
 
-RouteVolley は、ルータ（DUT）の **BGP経路学習性能（データプレーン収束時間）** を計測する試験ツールです。
-DUTに最大200万経路をeBGPで一気に広報し、全プレフィックス宛てのプローブ（UDP）を1秒周期で送り続けて、
-各プレフィックスに初めてプローブが届いた時刻から「実際に転送できるようになるまでの時間」を求めます。
-計測手法は [RFC 7747](https://www.rfc-editor.org/rfc/rfc7747) の考え方に沿っています。
+RouteVolley is a test tool that measures a router's (DUT's) **BGP route learning performance (data-plane convergence time)**.
+It advertises up to 2 million routes to the DUT over eBGP in one burst, keeps sending UDP probes to every prefix once per second,
+and uses the time each prefix first receives a probe to find out how long it takes until the DUT can actually forward traffic to it.
+The method follows the ideas of [RFC 7747](https://www.rfc-editor.org/rfc/rfc7747).
 
 ```
-            ポートB（送信）                       ポートA（BGP＋受信）
- テスタ ──── プローブ ────▶  DUT  ──── プローブ ────▶ テスタ
-                              ▲
-                              └──── BGP UPDATE（最大200万経路）──── テスタ
+              Port B (send)                       Port A (BGP + receive)
+ Tester ──── probes ────▶  DUT  ──── probes ────▶ Tester
+                            ▲
+                            └──── BGP UPDATE (up to 2M routes) ──── Tester
 ```
 
-- Linux（Ubuntu 24.04）上で動く Go の単一バイナリ（Web画面を埋め込み）
-- IPv4 / IPv6 ユニキャスト、eBGP、4オクテットAS、MP-BGP、Extended Message（RFC 8654）
-- プローブ送受信は AF_XDP（ゼロコピー／コピー）。使えない環境では AF_PACKET で動作
-- Web画面で設定・開始・停止・進捗（1秒ごと）・結果閲覧・過去結果の比較（グラフは Apache ECharts）
-- 結果は CSV / JSON で出力
+- A single Go binary for Linux (Ubuntu 24.04) with the Web UI embedded
+- IPv4 / IPv6 unicast, eBGP, 4-octet AS numbers, MP-BGP, Extended Message (RFC 8654)
+- Probes are sent and received with AF_XDP (zero-copy / copy mode); falls back to AF_PACKET where AF_XDP is not available
+- Web UI to configure, start and stop tests, follow progress (every second), view results and compare past results (charts by Apache ECharts)
+- Results can be exported as CSV / JSON
+- The Web UI and the command-line tools are available in English (default) and Japanese
 
-> **状態**: 設計書のフェーズ1〜4を実装済み。初版の後、自前で実装していた部分の一部（XDPプログラムの読み込み、YAML、WebSocket、グラフ）を
-> 設計書どおりのライブラリに差し替えました。開発環境での機能確認は済んでいますが、差し替え後のXDPプログラムを実カーネルで動かすこと、
-> 実機NICでの性能（200万パケット/秒）、実機ルータでの検証（フェーズ5）はこれからです。
-> 下の「実機で確認してほしい項目」を参照してください。
+> **Status:** Phases 1–4 of the design document are implemented. After the first version, some parts that had been written from scratch
+> (loading the XDP program, YAML, WebSocket, charts) were replaced with the libraries named in the design document.
+> Functions have been checked in the development environment. Still to do: running the new XDP program on a real kernel,
+> performance on real NICs (2 million packets/s), and verification against real routers (phase 5).
+> See "Items to verify on real hardware" below.
 
-## 必要なもの
+## Requirements
 
-| 項目 | 内容 |
+| Item | Details |
 | --- | --- |
-| OS | Ubuntu 24.04 LTS（Linuxカーネル 6.8） |
-| 権限 | root（または CAP_NET_ADMIN・CAP_NET_RAW・CAP_BPF・CAP_SYS_ADMIN・CAP_NET_BIND_SERVICE） |
-| NIC | AF_XDPゼロコピー対応NIC（Intel E810/X710、NVIDIA ConnectX-5以降など）を推奨。ポートA・Bは別の物理ポート、10G以上 |
-| ハードウェア目安 | CPU 8コア以上、メモリ16GB以上 |
-| ビルド | Go 1.25 以上（Ubuntu 24.04 の apt の Go は古いので https://go.dev/dl/ から入れる。Goモジュールは自動で取得）。Web画面を変更する場合のみ Node.js（npm） |
+| OS | Ubuntu 24.04 LTS (Linux kernel 6.8) |
+| Privileges | root (or CAP_NET_ADMIN, CAP_NET_RAW, CAP_BPF, CAP_SYS_ADMIN, CAP_NET_BIND_SERVICE) |
+| NIC | NICs with AF_XDP zero-copy support are recommended (Intel E810/X710, NVIDIA ConnectX-5 or later, etc.). Ports A and B on separate physical ports, 10G or faster |
+| Hardware (guideline) | 8 or more CPU cores, 16 GB or more memory |
+| Build | Go 1.25 or later (the Go in Ubuntu 24.04's apt is too old; install it from https://go.dev/dl/. Go modules are fetched automatically). Node.js (npm) only if you change the Web UI |
 
-## ビルドとインストール
+## Build and install
 
 ```sh
 make build          # bin/routevolley, bin/probe-bench, bin/fakedut
-sudo make install   # /usr/local/bin と /etc/routevolley/config.yaml（例）を配置
+sudo make install   # installs to /usr/local/bin and /etc/routevolley/config.yaml (example)
 ```
 
-Web画面はビルド済みのファイル（`web/dist`）をリポジトリに含めているので、Goだけでビルドできます。
-`web/src`（TypeScript）や `web/static` を変更したとき、また依存ライブラリ（Go・npm）を変えたときは、`web` で一度 `npm ci` を実行してから `make web` で `web/dist` を作り直してください。
-型検査は TypeScript、1ファイルにまとめるのは esbuild です。同時に、バイナリに含まれるサードパーティのライセンスを `web/dist/THIRD_PARTY_LICENSES.txt` に集めます。
+The built Web UI (`web/dist`) is committed to the repository, so Go alone is enough to build.
+When you change `web/src` (TypeScript) or `web/static`, or change dependencies (Go or npm), run `npm ci` once in `web` and then rebuild `web/dist` with `make web`.
+TypeScript does the type checking and esbuild bundles everything into one file. The same step collects the licenses of the third-party software in the binary into `web/dist/THIRD_PARTY_LICENSES.txt`.
 
-開発は macOS でもできます。送受信（AF_XDP / AF_PACKET）と fakedut は Linux 専用なので、macOS では `go vet ./...` と `go test ./...` でそれ以外の部分（BGP、試験設定、結果、API、Web画面）を確認します（`make build` は Linux 用）。
-macOS で `routevolley serve` を起動すると、Web画面と結果の閲覧は動きます（試験の実行はできません）。
+You can also develop on macOS. Packet I/O (AF_XDP / AF_PACKET) and fakedut are Linux-only, so on macOS use `go vet ./...` and `go test ./...` to check the other parts (BGP, test settings, results, API, Web UI). `make build` is for Linux.
+`routevolley serve` runs on macOS for the Web UI and for viewing results, but it cannot run tests.
 
-systemd で動かす場合は `deploy/routevolley.service` を使います。
+To run it under systemd, use `deploy/routevolley.service`.
 
-## 使い方
+## Usage
 
-### 1. テスタの準備
+### 1. Prepare the tester
 
-ポートA・Bのインターフェースに、試験設定で使うアドレスを設定しておきます（ツールは設定済みかを確認し、なければエラーにします）。
+Configure the addresses used in the test settings on the port A and port B interfaces. RouteVolley checks that they are configured and reports an error if they are not.
 
 ```sh
-sudo ip addr add 192.0.2.1/30 dev ens1f0          # ポートA
+sudo ip addr add 192.0.2.1/30 dev ens1f0          # port A
 sudo ip -6 addr add 2001:db8:a::1/64 dev ens1f0
-sudo ip addr add 198.51.100.1/30 dev ens1f1       # ポートB
+sudo ip addr add 198.51.100.1/30 dev ens1f1       # port B
 sudo ip -6 addr add 2001:db8:b::1/64 dev ens1f1
 ```
 
-システム設定（`/etc/routevolley/config.yaml`）でインターフェース名と使うCPUを指定します。例は `deploy/config.example.yaml`。
+The system configuration (`/etc/routevolley/config.yaml`) names the interfaces and the CPUs to use. See `deploy/config.example.yaml` for an example.
 
 ```yaml
 web:
   listen: "0.0.0.0:8080"
 data_dir: "/var/lib/routevolley"
 ports:
-  a: { ifname: "ens1f0", xdp_mode: "auto", queues: 0 }   # 0 = 全キュー
+  a: { ifname: "ens1f0", xdp_mode: "auto", queues: 0 }   # 0 = all queues
   b: { ifname: "ens1f1", xdp_mode: "auto", queues: 0 }
 cpu:
   tx_cores: [2, 3]
   rx_cores: [4, 5]
 ```
 
-### 2. DUTの準備（設計書2章の前提条件）
+### 2. Prepare the DUT (prerequisites in chapter 2 of the design document)
 
-- 試験用プレフィックスを含む**デフォルトルートや集約経路がない**こと（あると事前チェックで検出して試験を始めません）
-- ポートA側のeBGPピアから学習した経路をそのままFIBに入れること（フィルタや maximum-prefix で弾かない）
-- ポートB側のインターフェースでプローブを受け取ってルーティングできること
+- There must be **no default route or aggregate route** that covers the test prefixes. If there is one, the pre-check detects it and the test does not start
+- Routes learned from the eBGP peer on the port A side must go into the FIB as they are (not dropped by filters or maximum-prefix)
+- The DUT must accept probes on the port B side interface and route them
 
-### 3. Web画面から試験する
+### 3. Test from the Web UI
 
 ```sh
 sudo routevolley serve -c /etc/routevolley/config.yaml
 ```
 
-ブラウザで `http://<テスタ>:8080/` を開き、「試験設定」で設定を保存し、「試験実行」で開始します。
-試験は 待機 → 準備 → BGP確立待ち → 事前チェック → 計測中 → 後処理 の順に進み、
-計測中は到達状況が1秒ごとにグラフ表示されます。終了後は「結果一覧・比較」で結果の詳細、CSV/JSONの出力、複数結果の重ね合わせができます。
-結果詳細と比較のグラフは、マウスホイールや下のスライダーで時間軸を拡大でき、右上のボタンで範囲を選んで拡大・元に戻す・PNGで保存ができます。
+Open `http://<tester>:8080/` in a browser, save the settings on "Test settings", and start the test on "Run test".
+A test goes through Idle → Preparing → Waiting for BGP → Pre-check → Measuring → Finishing.
+While measuring, a chart of the reached prefixes is updated every second. When the test ends, "Results" shows the details, exports CSV/JSON, and overlays several results with "Compare".
+On the result detail and comparison charts you can zoom the time axis with the mouse wheel or the slider below the chart. The buttons at the top right zoom into a selected range, reset the view and save the chart as PNG.
 
-### 4. コマンドラインで試験する（フェーズ3）
+The Web UI starts in English. Switch to Japanese with "English / 日本語" at the bottom of the side menu. The page switches at once without reloading, and the browser remembers the choice (localStorage). The browser's language setting is not used.
+Dates are shown as `YYYY-MM-DD HH:mm:ss` (local time), numbers with thousands separators, and durations in ms / s.
+
+### 4. Test from the command line (phase 3)
 
 ```sh
-sudo routevolley run -c /etc/routevolley/config.yaml -t test.json     # 試験設定ファイルを指定
-sudo routevolley run -c /etc/routevolley/config.yaml -profile MX204   # 保存済みプロファイル
-sudo routevolley run -c /etc/routevolley/config.yaml                  # Web画面で保存した現在の設定
+sudo routevolley run -c /etc/routevolley/config.yaml -t test.json     # test settings file
+sudo routevolley run -c /etc/routevolley/config.yaml -profile MX204   # saved profile
+sudo routevolley run -c /etc/routevolley/config.yaml                  # current settings saved from the Web UI
 ```
 
-試験設定の例は `testenv/test-frr.json`。全プレフィックスに到達すれば終了コード0、それ以外は1です。
+An example of test settings is `testenv/test-frr.json`. The exit code is 0 if every prefix was reached, otherwise 1.
 
-### 5. 性能検証ツール（フェーズ1）
+The output is in English. Add `-lang ja` for Japanese (`routevolley run -lang ja ...`, `routevolley -lang ja` for the usage). The same option works with `serve`, `version` and `probe-bench`.
 
-BGPなしで、ポートBからプローブを指定レートで送り、ポートAで受信・集計します。
+### 5. Performance check tool (phase 1)
+
+Without BGP, sends probes from port B at the given rate and receives and counts them on port A.
 
 ```sh
-# ポート同士を直結して、IPv4を200万パケット/秒で60秒
+# Ports connected back to back, IPv4 at 2 million packets/s for 60 seconds
 sudo probe-bench -tx ens1f1 -rx ens1f0 -family 4 -rate 2000000 -duration 60 -tx-cores 2,3 -rx-cores 4,5
 # IPv6
 sudo probe-bench -tx ens1f1 -rx ens1f0 -family 6 -rate 2000000 -duration 60 -tx-cores 2,3 -rx-cores 4,5
-# DUTを経由する場合は -dst-mac にDUTのポートB側MACを指定（DUTに宛先プレフィックスへの経路が必要）
+# Through a DUT: give the DUT's port B side MAC with -dst-mac (the DUT needs routes to the destination prefixes)
 ```
 
-毎秒の送受信レートを表示し、最後に「合格（取りこぼしなし、送信遅延なし）」または「不合格」を判定します。
+It shows the send and receive rates every second and ends with a verdict: "PASS (no drops, no late transmission)" or "FAIL". Add `-lang ja` for Japanese output.
 
-## 簡易テスト環境
+## Test environments without hardware
 
-実機がなくても動作確認できる環境を2種類用意しています。どちらも veth 上の AF_XDP はコピーモードになるため、**機能の確認用**です（10万経路程度まで）。
+There are two environments for checking functions without real hardware. In both, AF_XDP on veth runs in copy mode, so they are **for functional checks only** (up to about 100,000 routes).
 
-### FRRouting を疑似DUTにする（設計書の構成）
+### FRRouting as the DUT (the setup in the design document)
 
 ```sh
 sudo apt install frr iproute2
-sudo testenv/setup.sh up        # netns rv-dut に FRR（AS65000）、テスタ側に rvA / rvB を作る
+sudo testenv/setup.sh up        # FRR (AS65000) in netns rv-dut, rvA / rvB on the tester side
 sudo routevolley run -c testenv/config.yaml -t testenv/test-frr.json
-sudo testenv/setup.sh status    # BGPの状態とDUTのFIB経路数
+sudo testenv/setup.sh status    # BGP state and the number of routes in the DUT's FIB
 sudo testenv/setup.sh down
 ```
 
-### fakedut（FRR不要のソフトウェアDUT）
+### fakedut (a software DUT that does not need FRR)
 
-veth と network namespace を自分で作り、受動eBGPで経路を受け取り、「FIBにインストール済み」の経路宛てのプローブだけを転送します。
-インストール速度を指定できるので、収束曲線の形が予想できる条件（設計書 V-04）を作れます。終了すると veth も消えます。
+fakedut creates its own veth pairs and network namespace, receives routes over passive eBGP, and forwards only probes to routes it has "installed in the FIB".
+You can set the installation rate, so you can create conditions where the shape of the convergence curve is known in advance (design document V-04). The veth pairs are removed when it exits.
 
 ```sh
-sudo bin/fakedut -rate 20000                      # 2万経路/秒でFIBにインストール
+sudo bin/fakedut -rate 20000                      # install 20,000 routes/s into the FIB
 sudo bin/routevolley serve -c testenv/fakedut/config.yaml
-sudo bin/fakedut -default                         # デフォルトルートがある状態（事前チェックNGの確認 V-05）
-sudo bin/fakedut -reject 1000                     # 1000経路に1つをインストールしない（未到達の確認 V-06）
-sudo bin/fakedut -net-a 203.0.113.0/30            # 192.0.2.0/30 が既に使われているホストで
+sudo bin/fakedut -default                         # with a default route (pre-check failure, V-05)
+sudo bin/fakedut -reject 1000                     # do not install 1 route in every 1000 (unreached prefixes, V-06)
+sudo bin/fakedut -net-a 203.0.113.0/30            # on hosts where 192.0.2.0/30 is already in use
 ```
 
-## 試験結果
+## Test results
 
-`<data_dir>/results/<試験ID>/`（試験IDは `20261204-153000-001` 形式）に保存します。
+Results are saved in `<data_dir>/results/<test ID>/` (test IDs look like `20261204-153000-001`).
 
-| ファイル | 内容 |
+| File | Contents |
 | --- | --- |
-| meta.json | 試験条件、ツールのバージョン、NIC・AF_XDPモード、開始・終了時刻、終了理由、主要指標、BGP・プローブの統計 |
-| arrivals.bin | プレフィックスIDごとの初回到達・最終到達（T0からのナノ秒、未到達は -1）と受信数。`RVA1` + 件数(uint32) + 20バイト固定長レコード（リトルエンディアン） |
-| curve.csv | 10ms刻みの累積曲線 `elapsed_ms, reached, reached_ratio, reached_v4, reached_ratio_v4, reached_v6, reached_ratio_v6` |
-| events.log | BGPイベント・状態遷移・警告（T0以降は `[T0+秒]` 付き） |
+| meta.json | Test conditions, tool version, NIC and AF_XDP mode, start and end times, end reason, key metrics, BGP and probe statistics |
+| arrivals.bin | Per prefix ID: first and last arrival (ns from T0, -1 if never reached) and receive count. `RVA1` + count (uint32) + fixed 20-byte records (little-endian) |
+| curve.csv | Cumulative curve in 10 ms steps: `elapsed_ms, reached, reached_ratio, reached_v4, reached_ratio_v4, reached_v6, reached_ratio_v6` |
+| events.log | BGP events, state changes and warnings, in English (prefixed with `[T0+seconds]` after T0) |
+| events.jsonl | The same events as message IDs and parameters, one JSON object per line (`at`, `t0_ns`, `msg`, `line`), so that the Web UI can show them in either language |
 
-出力形式（`GET /api/tests/{id}/export?format=...`）:
-`csv`（累積曲線）、`prefix_csv`（`prefix_id, prefix, probe_addr, first_arrival_us, last_arrival_us, rx_count`、未到達は空欄）、`json`（主要指標と試験条件）。
-経過時間はすべて T0（最初のUPDATEを書き込み始め、プローブ送信を始めた時刻）を0とした値です。
+Export formats (`GET /api/tests/{id}/export?format=...`):
+`csv` (cumulative curve), `prefix_csv` (`prefix_id, prefix, probe_addr, first_arrival_us, last_arrival_us, rx_count`; empty for unreached prefixes), `json` (key metrics and test conditions).
+All elapsed times count from T0, the moment RouteVolley starts writing the first UPDATE and starts sending probes.
 
-主要指標: 最初の到達、50%・90%・99%・100%到達時間（100% = 収束時間）、UPDATE送信完了時間、到達率・未到達数、送信・受信・破棄・取りこぼし数、送信が遅れた周期。IPv4とIPv6を同時に試験した場合はアドレスファミリごとにも出します。
+Key metrics: first arrival; time to reach 50%, 90%, 99% and 100% (100% = convergence time); UPDATE send completion time; reach ratio and number of unreached prefixes; numbers of probes sent, received and discarded; receive drops; late TX periods. When IPv4 and IPv6 are tested together, the metrics are also given per address family.
 
 ## API
 
-画面からできることはすべてAPIでもできます（初版は認証なし。社内ネットワーク限定で使ってください）。
+Everything you can do in the Web UI can also be done through the API. There is no authentication yet, so use it only on internal networks.
 
-| メソッド | パス | 内容 |
+| Method | Path | Description |
 | --- | --- | --- |
-| GET | /api/status | 現在の状態、進捗、BGPセッション、ポート、直近の結果 |
-| GET / PUT | /api/config | 現在の試験設定の取得・更新（PUTは検証結果も返す） |
-| GET | /api/config/default | 試験設定の初期値 |
-| POST | /api/config/validate | 試験設定の検証のみ |
-| GET / POST / DELETE | /api/profiles, /api/profiles/{name} | 設定プロファイルの一覧・取得・保存（`{"name","config"}`）・削除 |
-| POST | /api/tests | 試験開始（本文が空なら現在の設定）。試験IDを返す |
-| POST | /api/tests/{id}/stop | 試験の中止（`current` で実行中の試験） |
-| GET | /api/tests | 試験結果の一覧 |
-| GET / DELETE | /api/tests/{id} | 試験結果の詳細（meta.json）・削除 |
-| GET | /api/tests/{id}/curve | 累積曲線（10ms刻み） |
-| GET | /api/tests/{id}/unreached?limit=N | 未到達プレフィックス |
-| GET | /api/tests/{id}/events | イベントログ |
-| GET | /api/tests/{id}/export?format=csv\|prefix_csv\|json | CSV / JSON 出力 |
-| WS | /api/ws | 進捗（1秒ごと）・状態変化・イベントの配信 |
+| GET | /api/status | Current state, progress, BGP sessions, ports, latest result |
+| GET / PUT | /api/config | Get or update the current test settings (PUT also returns the validation result) |
+| GET | /api/config/default | Default test settings |
+| POST | /api/config/validate | Validate test settings only |
+| GET / POST / DELETE | /api/profiles, /api/profiles/{name} | List, get, save (`{"name","config"}`) and delete settings profiles |
+| POST | /api/tests | Start a test (current settings if the body is empty). Returns the test ID |
+| POST | /api/tests/{id}/stop | Stop a test (`current` for the running test) |
+| GET | /api/tests | List of test results |
+| GET / DELETE | /api/tests/{id} | Get (meta.json) or delete a test result |
+| GET | /api/tests/{id}/curve | Cumulative curve (10 ms steps) |
+| GET | /api/tests/{id}/unreached?limit=N | Unreached prefixes |
+| GET | /api/tests/{id}/events | Event log (text). `?format=json` returns the events as message IDs and parameters |
+| GET | /api/tests/{id}/export?format=csv\|prefix_csv\|json | CSV / JSON export |
+| WS | /api/ws | Push of progress (every second), state changes and events |
+| GET | /api/i18n/{lang} | Message catalog for the Web UI (`en` / `ja`) |
 
 ```sh
 curl -X PUT  --data @test.json http://tester:8080/api/config
 curl -X POST http://tester:8080/api/tests
 curl http://tester:8080/api/tests/20261204-153000-001
+curl -H 'Accept-Language: ja' -X POST http://tester:8080/api/config/validate --data @test.json   # messages in Japanese
 ```
 
-## リポジトリ構成
+Error and validation messages follow the `Accept-Language` header (English if it is missing). Errors are returned as `{"error": "<message>", "error_id": "<message ID>"}`.
+Status, events, warnings and end reasons carry message IDs and parameters (`{"id": "...", "args": {...}}`) next to the English text:
+`detail_msg` (BGP sessions), `message_msg` and `error_msg` (progress), `end_detail_msg` and `warnings_msg` (meta.json), and `down_msg` (session results).
+The `event` messages on the WebSocket carry an object (`at`, `t0_ns`, `msg`, `line`) instead of a string. CSV column names and JSON keys of earlier versions are unchanged.
+
+## Repository layout
 
 ```
-cmd/routevolley/    メイン（Webサーバ＋試験エンジン、CLI実行）
-cmd/probe-bench/    フェーズ1の性能検証ツール
-internal/bgp/       BGPスピーカー（自作）、UPDATE事前組み立て
-internal/routegen/  経路生成、プローブアドレス決定、重なり検証
-internal/probe/     プローブの形式、AF_XDP / AF_PACKET 送受信、XDPプログラム（cilium/ebpf）、送信ペース制御、到達記録
-internal/engine/    試験シーケンス（6状態）
-internal/store/     結果保存、指標・累積曲線の計算、CSV出力
-internal/api/       REST API、WebSocket（coder/websocket）
-internal/config/    システム設定（YAML、go.yaml.in/yaml/v3）・試験設定
-web/                Web画面（src: TypeScript、static: HTML/CSS、dist: ビルド済み）。グラフは Apache ECharts
-testenv/            簡易テスト環境（netns＋FRR、fakedut）
-deploy/             設定例、systemdユニット
+cmd/routevolley/    main program (Web server + test engine, CLI runs)
+cmd/probe-bench/    performance check tool for phase 1
+internal/bgp/       BGP speaker (written from scratch), UPDATE messages built in advance
+internal/routegen/  route generation, probe addresses, overlap checks
+internal/probe/     probe format, AF_XDP / AF_PACKET I/O, XDP program (cilium/ebpf), send pacing, arrival records
+internal/engine/    test sequence (6 states)
+internal/store/     result storage, metrics and cumulative curves, CSV export
+internal/api/       REST API, WebSocket (coder/websocket)
+internal/config/    system configuration (YAML, go.yaml.in/yaml/v3), test settings
+internal/i18n/      message catalog (locales/en.json, locales/ja.json) and formatting of messages
+web/                Web UI (src: TypeScript, static: HTML/CSS, dist: built files). Charts by Apache ECharts
+testenv/            test environments (netns + FRR, fakedut)
+deploy/             example configuration, systemd unit
 ```
 
-送受信はインターフェース（`probe.TxQueue` / `probe.RxQueue`）で抽象化しているので、DPDKなど別の方式を追加できます。
+Packet I/O is behind interfaces (`probe.TxQueue` / `probe.RxQueue`), so other methods such as DPDK can be added.
 
-## 設計書との差分
+## Differences from the design document
 
-設計書（14章「本書と異なる実装にした場合は理由を記録する」）に従い、異なる点を記録します。
-初版は、開発環境でGoモジュールとnpmパッケージを取得できなかったため、すべて標準ライブラリで実装しました。
-その後、ライブラリを使える環境で見直し、XDPプログラムの読み込み、YAML、WebSocket、グラフは設計書どおりライブラリに差し替えました。
-次の表は、差し替えずに残した部分と、その他の差分です。
+As the design document requires (chapter 14: record the reason when the implementation differs from the document), the differences are listed here.
+The first version was written with the Go standard library only, because Go modules and npm packages could not be fetched in the development environment at that time.
+It was later reviewed in an environment where libraries are available, and loading the XDP program, YAML, WebSocket and the charts were replaced with libraries as the design document specifies.
+The table lists the parts that were kept and the other differences.
 
-| 項目 | 設計書 | 実装 | 理由・補足 |
+| Item | Design document | Implementation | Reason / notes |
 | --- | --- | --- | --- |
-| AF_XDP | go-afxdp | `internal/probe/afxdp.go` でカーネルABI（if_xdp.h）を直接使用 | 見直しの結果、自前の実装を残した。候補の slavc/xdp（asavie/xdp の後継）は need_wakeup に対応しておらず、bind フラグをパッケージ全体の変数で切り替えるため、ゼロコピー→コピーの段階的なフォールバックやキューごとの設定ができない。依存する cilium/ebpf も古い（v0.4.0） |
-| XDPプログラム | cilium/ebpf で読み込み | cilium/ebpf（`asm` パッケージで命令を組み立て、clang不要）。BPF link で装着 | 設計書どおり。命令列は初版の手組みと同一であることを確認済み。`BPF_PROG_TEST_RUN` による単体テスト（root）あり |
-| 結果一覧 | SQLite（results.db） | 各試験の meta.json を走査して一覧を作る | 見直しの結果、残した。数百件程度なら十分速く、DBとファイルの二重管理を避けられる。自動繰り返し（F-17）で件数が大きく増えるときに再検討する |
-| Web画面 | TypeScript＋React＋Apache ECharts | TypeScript（フレームワークなし）＋Apache ECharts | ECharts は設計書どおり（拡大・ツールチップ・比較の重ね描き・PNG保存）。React は現在の画面規模では利点が小さいため見送り。拡張機能で画面が増えるときに再検討する |
-| 送受信方式 | AF_XDP | AF_XDP に加え、AF_PACKET（フォールバック）を追加 | AF_XDPが使えない環境でも機能確認できるように。性能目標は満たさない（警告を記録） |
-| 時刻源 | CLOCK_MONOTONIC | Goのモノトニック時計（CLOCK_MONOTONIC）のプロセス起動時からの経過ns | 全イベントを同じ時刻源で記録する点は同じ。tx_time_ns もこの値 |
-| 宛先からの逆引き | ペイロード破損時の照合用 | prefix_id が指すプレフィックスのプローブアドレスと宛先が一致するかを照合し、不一致は「不正」として数える | 200万件の逆引き表を持たずに同じ目的を果たす |
-| インターフェースのアドレス | — | ツールは設定しない。設定済みかを確認し、なければ `ip addr add` の例を示してエラー | テスタのネットワーク設定を勝手に変えないため |
-| BGPセッション | — | 試験ごとに確立し、後処理（取り消し・待ち時間）の後に Cease で閉じる | 状態遷移図（BGP確立待ち→…→後処理→待機）に合わせた |
-| 送信の遅延判定 | 周期内に送り切れなければ遅延 | 周期終了から周期の1%（最低1ms）を超えて遅れたら遅延 | スケジューリングの微小な揺れ（0.1ms程度）を遅延と数えないため |
-| API | 11章の表 | 追加: `DELETE /api/tests/{id}`、`POST /api/config/validate`、`GET /api/tests/{id}/unreached`、`/events`、`/api/system` | 画面の機能に必要なため |
-| 試験ツール | netns＋FRRの簡易テスト環境 | 加えて fakedut（FRR不要のソフトウェアDUT） | FIBインストール速度を制御でき、V-04〜V-06を手軽に確認できる |
+| AF_XDP | go-afxdp | Uses the kernel ABI (if_xdp.h) directly in `internal/probe/afxdp.go` | Kept after the review. The candidate, slavc/xdp (successor of asavie/xdp), does not support need_wakeup, and it switches bind flags with package-wide variables, so it cannot fall back step by step from zero-copy to copy mode or use settings per queue. It also depends on an old cilium/ebpf (v0.4.0) |
+| XDP program | Loaded with cilium/ebpf | cilium/ebpf (instructions built with the `asm` package, no clang needed), attached as a BPF link | As in the design document. The instructions were checked to be identical to the hand-assembled first version. Unit test with `BPF_PROG_TEST_RUN` (needs root) |
+| Result list | SQLite (results.db) | Built by scanning each test's meta.json | Kept after the review. Fast enough for hundreds of results, and avoids keeping the same data in both a database and files. To be reconsidered when automatic repetition (F-17) makes the number of results much larger |
+| Web UI | TypeScript + React + Apache ECharts | TypeScript (no framework) + Apache ECharts | ECharts as in the design document (zoom, tooltips, overlaid comparison, PNG export). React was not adopted because it adds little at the current size of the UI. To be reconsidered when extensions add more screens |
+| Packet I/O | AF_XDP | AF_XDP, plus AF_PACKET as a fallback | So that functions can be checked where AF_XDP is not available. Does not meet the performance target (a warning is recorded) |
+| Time source | CLOCK_MONOTONIC | Go's monotonic clock (CLOCK_MONOTONIC), ns since the process started | Every event is recorded with the same time source, as in the design. tx_time_ns uses this value too |
+| Reverse lookup from destination | For matching when the payload is corrupted | Checks that the destination equals the probe address of the prefix that prefix_id points to; mismatches are counted as "invalid" | Achieves the same goal without a reverse lookup table of 2 million entries |
+| Interface addresses | — | Not configured by the tool. It checks that they are configured, and if not, reports an error with an `ip addr add` example | To avoid changing the tester's network settings without asking |
+| BGP sessions | — | Established for each test and closed with Cease after Finishing (withdrawal and waiting time) | Matches the state diagram (Waiting for BGP → … → Finishing → Idle) |
+| Late sending | Late if a period's probes cannot all be sent within the period | Late if sending ends more than 1% of the period (at least 1 ms) after the end of the period | So that tiny scheduling jitter (around 0.1 ms) is not counted as late |
+| API | Table in chapter 11 | Added: `DELETE /api/tests/{id}`, `POST /api/config/validate`, `GET /api/tests/{id}/unreached`, `/events`, `/api/system` | Needed by the Web UI |
+| Test tools | Test environment with netns + FRR | Also fakedut (a software DUT that does not need FRR) | The FIB installation rate can be controlled, which makes V-04 to V-06 easy to check |
 
-## 開発環境で確認したこと
+## What has been checked in development
 
-初版（2026-12-04）の開発環境: Linux 6.18（仮想マシン、2 vCPU、**IPv6なし**、FRR・iproute2なし）
+Development environment of the first version (2026-12-04): Linux 6.18 (virtual machine, 2 vCPUs, **no IPv6**, no FRR or iproute2)
 
-- 単体テスト（`go test ./...`）: BGPメッセージの既知バイト列照合、20万経路のUPDATE往復、セッション確立と広報、経路生成と重なり検証、プローブのチェックサム、到達記録、YAML、結果保存・指標・累積曲線
-- ベンチマーク: 200万経路の生成 約55ms、200万経路のUPDATE組み立て 約53ms（約11MB）、プローブ1件の組み立て 約20ns、受信1件の判定 約45ns（いずれもメモリ確保なし）
-- XDPプログラム（初版の手組み）がカーネルの検証器を通り、AF_XDPの受信・送信が動作すること（loopback、veth ネイティブXDP＋コピーモード）
-- fakedut を相手に IPv4 4万経路で試験が最後まで通ること（全到達、事前チェックNG、未到達の検出、経路の取り消し、Cease）
-- Web画面（ダッシュボード、試験設定、試験実行のリアルタイム表示、結果詳細、比較）とREST API・WebSocket
+- Unit tests (`go test ./...`): BGP messages compared with known byte sequences, round trip of UPDATEs for 200,000 routes, session establishment and advertisement, route generation and overlap checks, probe checksums, arrival records, YAML, result storage, metrics and cumulative curves
+- Benchmarks: generating 2 million routes about 55 ms, building UPDATEs for 2 million routes about 53 ms (about 11 MB), building one probe about 20 ns, handling one received probe about 45 ns (no memory allocation in any of them)
+- The XDP program (hand-assembled in the first version) passes the kernel verifier, and AF_XDP receive and send work (loopback, veth with native XDP + copy mode)
+- A test against fakedut with 40,000 IPv4 routes runs to the end (all reached, pre-check failure, detection of unreached prefixes, route withdrawal, Cease)
+- Web UI (dashboard, test settings, live view while running, result details, comparison), REST API and WebSocket
 
-ライブラリ差し替え（2026-12-05、macOS。Linux機なし）で確認したこと:
+Checked after replacing libraries (2026-12-05, on macOS, no Linux machine):
 
-- `go vet ./...` が Linux（amd64・arm64）と macOS で通ること。macOS で `go test ./...` が通ること
-- XDPプログラム: cilium/ebpf で組み立てた命令列が、初版の手組み（カーネルの検証器を通過済み）とバイト単位で同一であること（UDPポート 7747・1・65535）
-- YAML: 同梱の設定例2つが読めること。未知のキー、重複キー、型の誤り（行番号付き）、タブのインデントがエラーになること
-- WebSocket: 最初に状態が届くこと、別オリジンのページからの接続が拒否されること（403）、ブラウザから接続できること
-- ECharts: 結果詳細・比較・試験実行の各グラフ、ツールチップ、ホイールでの拡大、件数/割合の切り替えで拡大範囲が保たれること（Chrome）
+- `go vet ./...` passes for Linux (amd64 and arm64) and macOS, and `go test ./...` passes on macOS
+- XDP program: the instructions built with cilium/ebpf are byte-for-byte identical to the hand-assembled first version, which had passed the kernel verifier (UDP ports 7747, 1 and 65535)
+- YAML: both shipped example configurations load; unknown keys, duplicate keys, wrong types (with line numbers) and tab indentation are reported as errors
+- WebSocket: the current state arrives first, connections from pages on other origins are rejected (403), and browsers can connect
+- ECharts: the charts on result details, comparison and the run screen; tooltips; zooming with the wheel; the zoomed range is kept when switching between counts and percentages (Chrome)
 
-検証機で確認したこと（2026-12-11）: Ubuntu 24.04.5、カーネル 6.8、Xeon Silver 4110 ×2（32コア）、メモリ 256GB、Intel X550（ixgbe）。
-物理ポートは未接続のため、veth＋netns の簡易テスト環境で**機能のみ**確認（AF_XDP は copy/native）:
+Checked on the test machine (2026-12-11): Ubuntu 24.04.5, kernel 6.8, 2 × Xeon Silver 4110 (32 cores), 256 GB memory, Intel X550 (ixgbe).
+The physical ports were not cabled yet, so **only functions** were checked, in the veth + netns test environments (AF_XDP in copy/native mode):
 
-- `go vet ./...`、`go test ./...`
-- cilium/ebpf 版のXDPプログラムがカーネルの検証器を通り、プローブだけが AF_XDP に振り分けられること（`XDPFilter`）。lo での AF_XDP 送受信（`Loopback`）
-- fakedut を相手に IPv4 5万＋**IPv6 5万**経路の試験が最後まで通ること（全到達、取りこぼし0）。インストール速度 2万経路/秒に対して100%到達 5.5秒で、予想と一致（V-04 の考え方）
-- fakedut で事前チェックNG（`-default`、V-05）と未到達の検出（`-reject 1000` で未到達ちょうど100件、V-06）
-- `testenv/setup.sh`（FRR 8.4.4）で IPv4 5万＋IPv6 5万経路を広報し、FRR の学習経路数が一致すること、取り消しで0に戻ること。試験は全到達
-- FRR 相手に同じ条件で10回連続実行し、すべて正常終了すること（V-07。100%到達 3.0〜4.0秒）
-- `serve` が起動し、`/api/status` が応答すること（ブラウザでの操作は未確認）
+- `go vet ./...` and `go test ./...`
+- The cilium/ebpf version of the XDP program passes the kernel verifier and redirects only probes to AF_XDP (`XDPFilter`); AF_XDP send and receive on lo (`Loopback`)
+- A test against fakedut with 50,000 IPv4 + **50,000 IPv6** routes runs to the end (all reached, no drops). With an installation rate of 20,000 routes/s, 100% was reached at 5.5 s, as expected (the idea of V-04)
+- With fakedut: the pre-check stops the test (`-default`, V-05), and unreached prefixes are detected (`-reject 1000` gives exactly 100 unreached, V-06)
+- With `testenv/setup.sh` (FRR 8.4.4), 50,000 IPv4 + 50,000 IPv6 routes are advertised, FRR learns the same numbers, and they go back to 0 after withdrawal. All prefixes were reached
+- Ten runs in a row against FRR under the same conditions all end normally (V-07; 100% reached in 3.0–4.0 s)
+- `serve` starts and `/api/status` responds
 
-## 実機で確認してほしい項目
+Checked for English and Japanese (2026-12-11):
 
-### フェーズ1（AF_XDP性能）
+- `go vet ./...` and `go test ./...` (including a test that the English and Japanese catalogs have the same message IDs and placeholders, and that every message ID used in the code and the Web UI exists) and `make web`
+- On the test machine against fakedut, operated in Chrome through an SSH tunnel: test settings (including a validation error) → run → result details → comparison, in English and in Japanese. `routevolley run -lang ja` and `probe-bench -lang ja`
+- On macOS with sample results: every screen in both languages at widths of 1280 and 820 px, with no horizontal overflow and no untranslated text; switching language keeps the settings being edited and redraws the event log; results saved by earlier versions (Japanese text only) are shown as saved
 
-- [x] `sudo go test ./internal/probe -run XDPFilter -v` が通るか（XDPプログラムをカーネル内で実行し、プローブだけが AF_XDP に振り分けられることを確認する。2026-12-11 に検証機で確認）
-- [ ] `probe-bench` で IPv4・IPv6 それぞれ 200万パケット/秒を60秒間、取りこぼしなく送受信できるか（V-01）
-- [ ] 表示される受信・送信のモードが `zerocopy/native` になっているか（なっていなければ NIC ドライバと `xdp_mode` を確認）
-- [ ] `-tx-cores` / `-rx-cores` とワーカー数の組み合わせで、送信が遅れた周期が0になるか
-- [ ] NICの全受信キューにAF_XDPソケットが結び付くか（結果の「キュー n/m」の表示）
+## Items to verify on real hardware
 
-### フェーズ2（BGP）
+### Phase 1 (AF_XDP performance)
 
-- [ ] FRRouting（`testenv/setup.sh`）で IPv4 100万＋IPv6 100万経路を広報し、FRR側の学習経路数が一致するか（V-03）。取り消しで0に戻るか（IPv4 5万＋IPv6 5万では確認済み）
-- [x] **IPv6の経路広報と試験**（簡易テスト環境の FRR・fakedut で MP_REACH/MP_UNREACH を確認。実機ルータでは未確認）
-- [ ] 200万経路のUPDATE書き込み完了時間が1秒以内か（V-02。DUTの受信窓で律速される場合を除く）
-- [ ] 受動接続（DUTから接続）、Extended Message 非対応のDUT、IPv4/IPv6を1セッションにまとめる設定
+- [x] `sudo go test ./internal/probe -run XDPFilter -v` passes (runs the XDP program in the kernel to check that only probes are redirected to AF_XDP; checked on the test machine on 2026-12-11)
+- [ ] `probe-bench` sends and receives 2 million packets/s for 60 seconds without loss, for both IPv4 and IPv6 (V-01)
+- [ ] The receive and send modes shown are `zerocopy/native` (if not, check the NIC driver and `xdp_mode`)
+- [ ] With a suitable combination of `-tx-cores` / `-rx-cores` and the number of workers, there are no late TX periods
+- [ ] AF_XDP sockets are bound to all receive queues of the NIC (shown as "queues n/m" in the result)
 
-### フェーズ3（試験エンジン）
+### Phase 2 (BGP)
 
-- [x] 簡易テスト環境で試験が最後まで通り、全プレフィックス到達と累積曲線が出力されるか
-- [x] DUTにデフォルトルートを入れて事前チェックで止まるか（V-05）、一部の経路をフィルタして未到達が正しく出るか（V-06）（fakedut の `-default` / `-reject` で確認。実機ルータでは未確認）
-- [x] 同じ条件で10回連続実行して、すべて正常終了するか（V-07。簡易テスト環境の FRR で確認）
+- [ ] With FRRouting (`testenv/setup.sh`), advertise 1 million IPv4 + 1 million IPv6 routes and check that FRR learns the same number (V-03), and that it goes back to 0 after withdrawal (checked with 50,000 IPv4 + 50,000 IPv6)
+- [x] **IPv6 route advertisement and tests** (MP_REACH/MP_UNREACH checked with FRR and fakedut in the test environments; not yet with a real router)
+- [ ] Writing UPDATEs for 2 million routes completes within 1 second (V-02; unless limited by the DUT's receive window)
+- [ ] Passive connection (DUT connects to the tester), a DUT without Extended Message support, IPv4 and IPv6 in a single session
 
-### フェーズ4（Web画面）
+### Phase 3 (test engine)
 
-- [ ] ブラウザだけで設定から結果比較まで完結するか
-- [ ] 200万経路・長いタイムアウトの結果で、ECharts のグラフ（拡大・ツールチップ・PNG保存）が滑らかに動くか
-- [ ] 200万経路の試験で、結果詳細の表示とプレフィックス別CSV出力が実用的な時間で終わるか
+- [x] In a test environment, a test runs to the end and all prefixes are reached and the cumulative curve is written
+- [x] With a default route on the DUT, the test stops at the pre-check (V-05); with some routes filtered, unreached prefixes are reported correctly (V-06) (checked with fakedut `-default` / `-reject`; not yet with a real router)
+- [x] Ten runs in a row under the same conditions all end normally (V-07; checked with FRR in the test environment)
 
-## ライセンス
+### Phase 4 (Web UI)
 
-MIT License（[LICENSE](LICENSE)）
+- [x] Everything from settings to comparing results can be done in the browser alone (checked with fakedut on the test machine)
+- [ ] No broken layout or untranslated text in either English or Japanese
+- [ ] With results of 2 million routes and a long timeout, the ECharts charts (zoom, tooltips, PNG export) stay smooth
+- [ ] For a test with 2 million routes, the result details and the per-prefix CSV export finish in a practical time
 
-バイナリには次のサードパーティのソフトウェアが含まれます。ライセンス全文と NOTICE は `web/dist/THIRD_PARTY_LICENSES.txt`（Web画面の `/THIRD_PARTY_LICENSES.txt`）にあります。
+## License
 
-| ソフトウェア | ライセンス | 用途 |
+MIT License ([LICENSE](LICENSE))
+
+The binary includes the following third-party software. The full license texts and NOTICE files are in `web/dist/THIRD_PARTY_LICENSES.txt` (served at `/THIRD_PARTY_LICENSES.txt` by the Web UI).
+
+| Software | License | Used for |
 | --- | --- | --- |
-| [cilium/ebpf](https://github.com/cilium/ebpf) | MIT | XDPプログラムの読み込み・装着 |
-| [coder/websocket](https://github.com/coder/websocket) | ISC | 進捗配信（WebSocket） |
-| [go.yaml.in/yaml/v3](https://github.com/yaml/go-yaml) | MIT / Apache-2.0 | システム設定の読み込み |
-| [golang.org/x/sys](https://pkg.go.dev/golang.org/x/sys) | BSD-3-Clause | cilium/ebpf が使用 |
-| [Apache ECharts](https://echarts.apache.org/) | Apache-2.0 | Web画面のグラフ |
-| [ZRender](https://github.com/ecomfe/zrender) | BSD-3-Clause | ECharts が使用 |
-| [tslib](https://github.com/microsoft/tslib) | 0BSD | ECharts が使用 |
+| [cilium/ebpf](https://github.com/cilium/ebpf) | MIT | Loading and attaching the XDP program |
+| [coder/websocket](https://github.com/coder/websocket) | ISC | Progress push (WebSocket) |
+| [go.yaml.in/yaml/v3](https://github.com/yaml/go-yaml) | MIT / Apache-2.0 | Reading the system configuration |
+| [golang.org/x/sys](https://pkg.go.dev/golang.org/x/sys) | BSD-3-Clause | Used by cilium/ebpf |
+| [Apache ECharts](https://echarts.apache.org/) | Apache-2.0 | Charts in the Web UI |
+| [ZRender](https://github.com/ecomfe/zrender) | BSD-3-Clause | Used by ECharts |
+| [tslib](https://github.com/microsoft/tslib) | 0BSD | Used by ECharts |

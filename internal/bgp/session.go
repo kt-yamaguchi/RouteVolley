@@ -3,7 +3,6 @@ package bgp
 import (
 	"context"
 	"encoding/binary"
-	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -14,6 +13,7 @@ import (
 	"time"
 
 	"github.com/kt-yamaguchi/routevolley/internal/clock"
+	"github.com/kt-yamaguchi/routevolley/internal/i18n"
 )
 
 // Config configures one eBGP session.
@@ -32,12 +32,12 @@ type Config struct {
 	ExtendedMessage string
 	Families        []Family
 	// Event receives session events for the test log. May be nil.
-	Event func(msg string)
+	Event func(m i18n.Message)
 }
 
-func (c *Config) event(format string, a ...any) {
+func (c *Config) event(id string, kv ...any) {
 	if c.Event != nil {
-		c.Event(fmt.Sprintf(format, a...))
+		c.Event(i18n.M(id, kv...))
 	}
 }
 
@@ -81,10 +81,10 @@ func Establish(ctx context.Context, cfg Config) (*Session, error) {
 		cfg.ExtendedMessage = "auto"
 	}
 	if !cfg.RouterID.Is4() {
-		return nil, errors.New("ルータIDはIPv4形式で指定してください")
+		return nil, i18n.New("err.bgp.router_id")
 	}
 	if len(cfg.Families) == 0 {
-		return nil, errors.New("アドレスファミリが指定されていません")
+		return nil, i18n.New("err.bgp.no_family")
 	}
 	var conn net.Conn
 	var err error
@@ -108,8 +108,8 @@ func Establish(ctx context.Context, cfg Config) (*Session, error) {
 	}
 	s.EstablishedNs = clock.Now()
 	s.lastRx.Store(clock.Now())
-	cfg.event("BGPセッション確立 peer=%s AS%d hold=%s 4octetAS=%v extmsg=%v families=%v",
-		cfg.PeerAddr, s.Peer.AS, s.Hold, s.FourOctetAS, s.ExtendedMsg, s.Peer.Families)
+	cfg.event("ev.bgp.established", "peer", cfg.PeerAddr, "as", strconv.FormatUint(uint64(s.Peer.AS), 10), "hold", s.Hold,
+		"four_octet", s.FourOctetAS, "extmsg", s.ExtendedMsg, "families", fmt.Sprint(s.Peer.Families))
 	go s.readLoop()
 	if s.Hold > 0 {
 		go s.timerLoop()
@@ -124,15 +124,15 @@ func dial(ctx context.Context, cfg *Config) (net.Conn, error) {
 	}
 	addr := net.JoinHostPort(cfg.PeerAddr.String(), strconv.Itoa(cfg.PeerPort))
 	for attempt := 1; ; attempt++ {
-		cfg.event("BGP接続試行 %s（%d回目）", addr, attempt)
+		cfg.event("ev.bgp.connecting", "addr", addr, "attempt", attempt)
 		c, err := d.DialContext(ctx, "tcp", addr)
 		if err == nil {
 			return c, nil
 		}
-		cfg.event("BGP接続失敗: %v", err)
+		cfg.event("ev.bgp.connect_failed", "err", err)
 		select {
 		case <-ctx.Done():
-			return nil, fmt.Errorf("BGP接続待ちを中断しました: %w", ctx.Err())
+			return nil, i18n.New("err.bgp.connect_aborted", "err", ctx.Err())
 		case <-time.After(3 * time.Second):
 		}
 	}
@@ -145,22 +145,22 @@ func accept(ctx context.Context, cfg *Config) (net.Conn, error) {
 	}
 	ln, err := net.Listen("tcp", laddr)
 	if err != nil {
-		return nil, fmt.Errorf("BGPの待ち受けに失敗しました: %w", err)
+		return nil, i18n.New("err.bgp.listen", "err", err)
 	}
 	defer ln.Close()
-	cfg.event("BGP接続待ち %s（DUT %s から）", laddr, cfg.PeerAddr)
+	cfg.event("ev.bgp.listening", "addr", laddr, "peer", cfg.PeerAddr)
 	go func() { <-ctx.Done(); ln.Close() }()
 	for {
 		c, err := ln.Accept()
 		if err != nil {
 			if ctx.Err() != nil {
-				return nil, fmt.Errorf("BGP接続待ちを中断しました: %w", ctx.Err())
+				return nil, i18n.New("err.bgp.connect_aborted", "err", ctx.Err())
 			}
 			return nil, err
 		}
 		ra, _ := netip.ParseAddrPort(c.RemoteAddr().String())
 		if ra.Addr().Unmap() != cfg.PeerAddr.Unmap() {
-			cfg.event("想定外のアドレス %s からの接続を拒否しました", ra.Addr())
+			cfg.event("ev.bgp.rejected", "addr", ra.Addr())
 			c.Close()
 			continue
 		}
@@ -180,18 +180,18 @@ func (s *Session) handshake(ctx context.Context) error {
 	defer s.conn.SetDeadline(time.Time{})
 
 	if _, err := s.conn.Write(EncodeOpen(cfg.LocalAS, hold, cfg.RouterID, cfg.Families, advExt)); err != nil {
-		return fmt.Errorf("OPEN送信失敗: %w", err)
+		return i18n.New("err.bgp.open_send", "err", err)
 	}
 	typ, body, err := s.readMsg()
 	if err != nil {
-		return fmt.Errorf("OPEN受信失敗: %w", err)
+		return i18n.New("err.bgp.open_recv", "err", err)
 	}
 	if typ == MsgNotification {
 		return decodeNotif(body)
 	}
 	if typ != MsgOpen {
 		s.notify(ErrFSM, 0)
-		return fmt.Errorf("OPENを待っている間にタイプ%dのメッセージを受信しました", typ)
+		return i18n.New("err.bgp.unexpected_before_open", "type", int(typ))
 	}
 	o, err := DecodeOpen(body)
 	if err != nil {
@@ -200,15 +200,15 @@ func (s *Session) handshake(ctx context.Context) error {
 	}
 	if o.Version != defaultVersion {
 		s.notify(ErrOpen, 1)
-		return fmt.Errorf("BGPバージョン %d には対応していません", o.Version)
+		return i18n.New("err.bgp.version", "version", int(o.Version))
 	}
 	if cfg.PeerAS != 0 && o.AS != cfg.PeerAS {
 		s.notify(ErrOpen, SubBadPeerAS)
-		return fmt.Errorf("DUTのAS番号が設定と異なります（受信 AS%d、設定 AS%d）", o.AS, cfg.PeerAS)
+		return i18n.New("err.bgp.peer_as", "got", strconv.FormatUint(uint64(o.AS), 10), "want", strconv.FormatUint(uint64(cfg.PeerAS), 10))
 	}
 	if o.HoldTime == 1 || o.HoldTime == 2 {
 		s.notify(ErrOpen, SubUnacceptHold)
-		return fmt.Errorf("DUTのHold Time %d秒は受け付けられません", o.HoldTime)
+		return i18n.New("err.bgp.hold_time", "hold", int(o.HoldTime))
 	}
 	s.Peer = o
 	h := min(hold, o.HoldTime)
@@ -218,7 +218,7 @@ func (s *Session) handshake(ctx context.Context) error {
 	s.ExtendedMsg = advExt && o.ExtendedMsg
 	if cfg.ExtendedMessage == "on" && !s.ExtendedMsg {
 		s.notify(ErrCease, 0)
-		return errors.New("DUTがExtended Message（RFC 8654）に対応していません")
+		return i18n.New("err.bgp.no_extmsg")
 	}
 	if s.ExtendedMsg {
 		s.MaxMsgLen = MaxExtMsgLen
@@ -229,16 +229,16 @@ func (s *Session) handshake(ctx context.Context) error {
 			found = found || pf == f
 		}
 		if !found {
-			cfg.event("警告: DUTが %s をOPENで広告していません", f)
+			cfg.event("ev.bgp.family_not_advertised", "family", f)
 		}
 	}
 	if _, err := s.conn.Write(EncodeKeepalive()); err != nil {
-		return fmt.Errorf("KEEPALIVE送信失敗: %w", err)
+		return i18n.New("err.bgp.keepalive_send", "err", err)
 	}
 	for {
 		typ, body, err = s.readMsg()
 		if err != nil {
-			return fmt.Errorf("KEEPALIVE受信失敗: %w", err)
+			return i18n.New("err.bgp.keepalive_recv", "err", err)
 		}
 		switch typ {
 		case MsgKeepalive:
@@ -251,7 +251,7 @@ func (s *Session) handshake(ctx context.Context) error {
 			return nil
 		default:
 			s.notify(ErrFSM, 0)
-			return fmt.Errorf("OpenConfirm状態でタイプ%dのメッセージを受信しました", typ)
+			return i18n.New("err.bgp.unexpected_openconfirm", "type", int(typ))
 		}
 	}
 }
@@ -271,7 +271,7 @@ func (s *Session) readMsg() (byte, []byte, error) {
 	for i := 0; i < 16; i++ {
 		if hdr[i] != 0xff {
 			s.notify(ErrMsgHeader, 1)
-			return 0, nil, errors.New("BGPヘッダのマーカーが不正です")
+			return 0, nil, i18n.New("err.bgp.marker")
 		}
 	}
 	l := int(binary.BigEndian.Uint16(hdr[16:]))
@@ -281,7 +281,7 @@ func (s *Session) readMsg() (byte, []byte, error) {
 	}
 	if l < HeaderLen || l > max {
 		s.notify(ErrMsgHeader, SubBadMsgLength)
-		return 0, nil, fmt.Errorf("BGPメッセージ長 %d が不正です", l)
+		return 0, nil, i18n.New("err.bgp.length", "length", l)
 	}
 	body := make([]byte, l-HeaderLen)
 	if _, err := io.ReadFull(s.conn, body); err != nil {
@@ -302,7 +302,7 @@ func (s *Session) readLoop() {
 	for {
 		typ, body, err := s.readMsg()
 		if err != nil {
-			s.fail(fmt.Errorf("セッション断: %w", err))
+			s.fail(i18n.New("err.bgp.session_lost", "err", err))
 			return
 		}
 		s.lastRx.Store(clock.Now())
@@ -315,7 +315,7 @@ func (s *Session) readLoop() {
 			return
 		case MsgOpen:
 			s.notify(ErrFSM, 0)
-			s.fail(errors.New("Established状態でOPENを受信しました"))
+			s.fail(i18n.New("err.bgp.open_established"))
 			return
 		}
 	}
@@ -338,13 +338,13 @@ func (s *Session) timerLoop() {
 			_, err := s.conn.Write(ka)
 			s.wmu.Unlock()
 			if err != nil {
-				s.fail(fmt.Errorf("KEEPALIVE送信失敗: %w", err))
+				s.fail(i18n.New("err.bgp.keepalive_send", "err", err))
 				return
 			}
 		case <-ht.C:
 			if time.Duration(clock.Now()-s.lastRx.Load()) > s.Hold {
 				s.notify(ErrHoldTimer, 0)
-				s.fail(errors.New("Hold Timerが満了しました（DUTからの受信が途絶えました）"))
+				s.fail(i18n.New("err.bgp.hold_expired"))
 				return
 			}
 		}
@@ -356,7 +356,7 @@ func (s *Session) fail(err error) {
 		s.errMu.Lock()
 		s.err = err
 		s.errMu.Unlock()
-		s.cfg.event("BGPセッション終了: %v", err)
+		s.cfg.event("ev.bgp.session_ended", "err", err)
 		s.conn.Close()
 		close(s.done)
 	})
@@ -399,7 +399,7 @@ func (s *Session) WriteStream(st *Stream) (int64, error) {
 			if e := s.Err(); e != nil {
 				return 0, e
 			}
-			return 0, fmt.Errorf("UPDATE送信失敗: %w", err)
+			return 0, i18n.New("err.bgp.update_send", "err", err)
 		}
 		buf = buf[n:]
 	}
@@ -419,5 +419,5 @@ func (s *Session) Close(notify bool) {
 		s.fail(&NotificationError{Code: ErrCease, Subcode: SubAdminShutdown, Sent: true})
 		return
 	}
-	s.fail(errors.New("セッションを閉じました"))
+	s.fail(i18n.New("err.bgp.closed"))
 }

@@ -5,13 +5,14 @@ package routegen
 
 import (
 	"encoding/binary"
-	"errors"
 	"fmt"
 	"math/bits"
 	"net/netip"
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/kt-yamaguchi/routevolley/internal/i18n"
 )
 
 // Origin attribute values.
@@ -119,23 +120,23 @@ const MaxRoutes = 2_000_000
 // Generate builds the prefix table from the given blocks and validates it.
 func Generate(specs []BlockSpec) (*Table, error) {
 	if len(specs) == 0 {
-		return nil, errors.New("経路ブロックが指定されていません")
+		return nil, i18n.New("err.routegen.no_blocks")
 	}
 	total := 0
 	for i, s := range specs {
 		if s.Count <= 0 {
-			return nil, fmt.Errorf("経路ブロック%d: 経路数は1以上にしてください", i+1)
+			return nil, i18n.New("err.routegen.count", "n", i+1)
 		}
 		total += s.Count
 	}
 	if total > MaxRoutes {
-		return nil, fmt.Errorf("経路数の合計 %d が上限 %d を超えています", total, MaxRoutes)
+		return nil, i18n.New("err.routegen.too_many", "total", total, "max", MaxRoutes)
 	}
 	t := &Table{Prefixes: make([]Prefix, 0, total)}
 	for i, s := range specs {
 		b, err := t.appendBlock(s)
 		if err != nil {
-			return nil, fmt.Errorf("経路ブロック%d: %w", i+1, err)
+			return nil, i18n.New("err.routegen.block", "n", i+1, "err", err)
 		}
 		t.Blocks = append(t.Blocks, b)
 	}
@@ -147,29 +148,29 @@ func Generate(specs []BlockSpec) (*Table, error) {
 
 func (t *Table) appendBlock(s BlockSpec) (Block, error) {
 	if !s.Start.IsValid() {
-		return Block{}, errors.New("開始プレフィックスが不正です")
+		return Block{}, i18n.New("err.routegen.start_invalid")
 	}
 	start := s.Start
 	if start.Addr().Is4In6() {
-		return Block{}, errors.New("IPv4射影アドレスは使えません")
+		return Block{}, i18n.New("err.routegen.v4mapped")
 	}
 	v6 := start.Addr().Is6()
 	if start.Masked() != start {
-		return Block{}, fmt.Errorf("開始プレフィックス %s のホスト部が0ではありません（%s を指定してください）", start, start.Masked())
+		return Block{}, i18n.New("err.routegen.host_bits", "start", start, "masked", start.Masked())
 	}
 	if !s.Step.IsValid() || s.Step.Is6() != v6 {
-		return Block{}, errors.New("増分のアドレスファミリが開始プレフィックスと一致しません")
+		return Block{}, i18n.New("err.routegen.step_family")
 	}
 	step := toU128(addr16(s.Step), v6)
 	if step.isZero() {
-		return Block{}, errors.New("増分が0です")
+		return Block{}, i18n.New("err.routegen.step_zero")
 	}
 	host := hostMask(start.Bits(), v6)
 	if !step.and(host).isZero() {
-		return Block{}, fmt.Errorf("増分 %s がプレフィックス長 /%d と合いません（ホスト部に1があります）", s.Step, start.Bits())
+		return Block{}, i18n.New("err.routegen.step_bits", "step", s.Step, "bits", start.Bits())
 	}
 	if s.Attrs.NextHop.IsValid() && s.Attrs.NextHop.Is6() != v6 {
-		return Block{}, errors.New("NEXT_HOPのアドレスファミリが一致しません")
+		return Block{}, i18n.New("err.routegen.next_hop_family")
 	}
 	b := Block{Spec: s, V6: v6, FirstID: uint32(len(t.Prefixes)), Count: uint32(s.Count)}
 	cur := toU128(addr16(start.Addr()), v6)
@@ -179,7 +180,7 @@ func (t *Table) appendBlock(s BlockSpec) (Block, error) {
 			var carry bool
 			cur, carry = cur.addCarry(step, v6)
 			if carry {
-				return Block{}, fmt.Errorf("%d番目の経路でアドレス空間を超えます", i+1)
+				return Block{}, i18n.New("err.routegen.overflow", "n", i+1)
 			}
 		}
 		t.Prefixes = append(t.Prefixes, Prefix{A: cur.bytes(v6), Bits: plen, V6: v6})
@@ -245,7 +246,7 @@ func (t *Table) checkOverlap() error {
 		}
 		end := toU128(p.A, p.V6).or(hostMask(int(p.Bits), p.V6))
 		if !end.less(toU128(q.A, q.V6)) {
-			return fmt.Errorf("プレフィックスが重なっています: %s と %s", p, q)
+			return i18n.New("err.routegen.overlap", "a", p, "b", q)
 		}
 	}
 	return nil
@@ -255,12 +256,12 @@ func (t *Table) checkOverlap() error {
 func ParseCommunity(s string) (uint32, error) {
 	a, b, ok := strings.Cut(strings.TrimSpace(s), ":")
 	if !ok {
-		return 0, fmt.Errorf("COMMUNITY %q は AS:値 の形式で指定してください", s)
+		return 0, i18n.New("err.routegen.community_format", "value", s)
 	}
 	x, err1 := strconv.ParseUint(a, 10, 16)
 	y, err2 := strconv.ParseUint(b, 10, 16)
 	if err1 != nil || err2 != nil {
-		return 0, fmt.Errorf("COMMUNITY %q が不正です", s)
+		return 0, i18n.New("err.routegen.community_invalid", "value", s)
 	}
 	return uint32(x)<<16 | uint32(y), nil
 }

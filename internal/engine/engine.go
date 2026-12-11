@@ -6,7 +6,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/binary"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -16,6 +15,7 @@ import (
 
 	"github.com/kt-yamaguchi/routevolley/internal/clock"
 	"github.com/kt-yamaguchi/routevolley/internal/config"
+	"github.com/kt-yamaguchi/routevolley/internal/i18n"
 	"github.com/kt-yamaguchi/routevolley/internal/store"
 )
 
@@ -41,20 +41,23 @@ type LivePoint struct {
 
 // SessionStatus is the live state of a BGP session.
 type SessionStatus struct {
-	Peer         string   `json:"peer"`
-	Families     []string `json:"families"`
-	State        string   `json:"state"` // idle / connecting / established / down
-	Detail       string   `json:"detail,omitempty"`
-	UpdateDoneMs *float64 `json:"update_done_ms,omitempty"`
-	RxUpdates    int64    `json:"rx_updates"`
+	Peer         string        `json:"peer"`
+	Families     []string      `json:"families"`
+	State        string        `json:"state"`            // idle / connecting / established / down
+	Detail       string        `json:"detail,omitempty"` // English text
+	DetailMsg    *i18n.Message `json:"detail_msg,omitempty"`
+	UpdateDoneMs *float64      `json:"update_done_ms,omitempty"`
+	RxUpdates    int64         `json:"rx_updates"`
 }
 
 // Progress is broadcast every second and on state changes.
 type Progress struct {
 	State        State           `json:"state"`
 	TestID       string          `json:"test_id,omitempty"`
-	Message      string          `json:"message,omitempty"`
-	Error        string          `json:"error,omitempty"`
+	Message      string          `json:"message,omitempty"` // English text of MessageMsg
+	MessageMsg   *i18n.Message   `json:"message_msg,omitempty"`
+	Error        string          `json:"error,omitempty"` // English text of ErrorMsg
+	ErrorMsg     *i18n.Message   `json:"error_msg,omitempty"`
 	ElapsedMs    int64           `json:"elapsed_ms"`
 	TimeoutSec   int             `json:"timeout_sec"`
 	Total        int             `json:"total"`
@@ -98,6 +101,43 @@ type Message struct {
 	Data any    `json:"data"`
 }
 
+// Event is one entry of the event log of a test. Line is the English text
+// as written to events.log; Msg lets the Web UI show it in any language.
+// Events read from an events.log of an older version have only Line.
+type Event struct {
+	At   time.Time     `json:"at,omitzero"`
+	T0Ns *int64        `json:"t0_ns,omitempty"` // time since T0, once measuring has started
+	Msg  *i18n.Message `json:"msg,omitempty"`
+	Line string        `json:"line"`
+}
+
+// Text returns the event as a log line (as in events.log) in language l.
+func (ev Event) Text(l i18n.Lang) string {
+	if ev.Msg == nil {
+		return ev.Line
+	}
+	rel := ""
+	if ev.T0Ns != nil {
+		rel = fmt.Sprintf(" [T0%+.6fs]", float64(*ev.T0Ns)/1e9)
+	}
+	return ev.At.Format("2006-01-02T15:04:05.000000Z07:00") + rel + " " + ev.Msg.Text(l)
+}
+
+// Done is the data of the "done" message.
+type Done struct {
+	ID        string        `json:"id"`
+	EndReason string        `json:"end_reason"`
+	Detail    string        `json:"detail"` // English text of DetailMsg
+	DetailMsg *i18n.Message `json:"detail_msg,omitempty"`
+}
+
+func msgPtr(m i18n.Message) *i18n.Message {
+	if m.IsZero() {
+		return nil
+	}
+	return &m
+}
+
 // Engine runs at most one test at a time.
 type Engine struct {
 	sys     *config.System
@@ -107,7 +147,7 @@ type Engine struct {
 	mu       sync.Mutex
 	prog     Progress
 	live     []LivePoint
-	events   []string
+	events   []Event
 	t0       int64
 	cancel   context.CancelFunc
 	runDone  chan struct{}
@@ -169,22 +209,29 @@ func (e *Engine) update(f func(p *Progress)) {
 	e.publish(Message{Type: "progress", Data: p})
 }
 
-func (e *Engine) setState(s State, msg string) {
-	e.update(func(p *Progress) { p.State, p.Message = s, msg })
-	e.event("状態: %s（%s）", s, msg)
+// setState changes the state; id names the message shown with it.
+func (e *Engine) setState(s State, id string, kv ...any) {
+	m := i18n.M(id, kv...)
+	e.update(func(p *Progress) { p.State, p.Message, p.MessageMsg = s, m.String(), &m })
+	e.event("ev.state", "state", i18n.M("state."+string(s)), "message", m)
 }
 
-func (e *Engine) event(format string, a ...any) {
-	msg := fmt.Sprintf(format, a...)
+// event adds an entry to the event log.
+func (e *Engine) event(id string, kv ...any) {
+	e.eventMsg(i18n.M(id, kv...))
+}
+
+func (e *Engine) eventMsg(m i18n.Message) {
+	ev := Event{At: time.Now(), Msg: &m}
 	e.mu.Lock()
-	rel := ""
 	if e.t0 != 0 {
-		rel = fmt.Sprintf(" [T0%+.6fs]", float64(clock.Now()-e.t0)/1e9)
+		d := clock.Now() - e.t0
+		ev.T0Ns = &d
 	}
-	line := time.Now().Format("2006-01-02T15:04:05.000000Z07:00") + rel + " " + msg
-	e.events = append(e.events, line)
+	ev.Line = ev.Text(i18n.EN)
+	e.events = append(e.events, ev)
 	e.mu.Unlock()
-	e.publish(Message{Type: "event", Data: line})
+	e.publish(Message{Type: "event", Data: ev})
 }
 
 // Status returns the current status.
@@ -201,10 +248,19 @@ func (e *Engine) Status() Status {
 }
 
 // Events returns the event log of the current (or last) test.
-func (e *Engine) Events() []string {
+func (e *Engine) Events() []Event {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return append([]string(nil), e.events...)
+	return append([]Event(nil), e.events...)
+}
+
+// EventLines returns the English lines of events (as in events.log).
+func EventLines(evs []Event) []string {
+	out := make([]string, len(evs))
+	for i, ev := range evs {
+		out[i] = ev.Line
+	}
+	return out
 }
 
 func portStatus(name, ifname string) PortStatus {
@@ -227,7 +283,7 @@ func portStatus(name, ifname string) PortStatus {
 }
 
 // ErrBusy is returned when a test is already running.
-var ErrBusy = errors.New("試験の実行中です。終了してから開始してください")
+var ErrBusy = i18n.New("err.engine.busy")
 
 // Start validates the configuration and starts a test in the background.
 // It returns the test ID.
@@ -264,7 +320,7 @@ func (e *Engine) Start(cfg config.TestConfig) (string, error) {
 		e.mu.Unlock()
 		cancel()
 		e.update(func(p *Progress) { p.State, p.CooldownLeft = Idle, 0 })
-		e.publish(Message{Type: "done", Data: map[string]string{"id": id, "end_reason": m.EndReason, "detail": m.EndDetail}})
+		e.publish(Message{Type: "done", Data: Done{ID: id, EndReason: m.EndReason, Detail: m.EndDetail, DetailMsg: m.EndDetailMsg}})
 		close(done)
 	}()
 	return id, nil
@@ -275,10 +331,10 @@ func (e *Engine) Stop(id string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.cancel == nil {
-		return errors.New("実行中の試験はありません")
+		return i18n.New("err.engine.not_running")
 	}
 	if id != "" && id != e.prog.TestID {
-		return fmt.Errorf("試験 %s は実行中ではありません", id)
+		return i18n.New("err.engine.not_running_id", "id", id)
 	}
 	e.cancel()
 	return nil

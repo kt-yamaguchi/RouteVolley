@@ -7,5 +7,5 @@
     { "start": "2001:db8:100::/48", "step": "0:0:1::", "count": 50000 }
   ],
   "test": { "timeout_sec": 120, "cooldown_sec": 10, "precheck": true, "withdraw": true },
-  "note": "testenv FRR 10万経路"
+  "note": "testenv FRR 100,000 routes"
 }

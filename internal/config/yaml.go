@@ -3,10 +3,10 @@ package config
 import (
 	"bytes"
 	"errors"
-	"fmt"
 	"io"
 	"strings"
 
+	"github.com/kt-yamaguchi/routevolley/internal/i18n"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -18,13 +18,13 @@ func UnmarshalYAML(data []byte, v any) error {
 	// cannot start any token"; say what is wrong instead.
 	for i, line := range strings.Split(string(data), "\n") {
 		if ws := line[:len(line)-len(strings.TrimLeft(line, " \t"))]; strings.Contains(ws, "\t") {
-			return fmt.Errorf("設定ファイルの内容が不正です: %d行目: インデントにタブは使えません", i+1)
+			return i18n.New("err.config.yaml_tab", "line", i+1)
 		}
 	}
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	dec.KnownFields(true)
 	if err := dec.Decode(v); err != nil && !errors.Is(err, io.EOF) {
-		return fmt.Errorf("設定ファイルの内容が不正です: %w", err)
+		return i18n.New("err.config.yaml", "err", err)
 	}
 	return nil
 }

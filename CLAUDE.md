@@ -1,7 +1,7 @@
 # CLAUDE.md — RouteVolley 開発の引き継ぎメモ
 
 ルータ（DUT）のBGP経路学習性能（データプレーン収束時間）を計測するOSSツール。
-利用者向けの説明は README.md（日本語）と README.en.md（英語）。このファイルは開発を続けるための前提・経緯・注意点。
+利用者向けの説明は README.md（英語、主版）と README.ja.md（日本語）。このファイルは開発を続けるための前提・経緯・注意点。
 
 ## 設計書
 
@@ -20,13 +20,14 @@
 ## 現状（2026-12-11 時点）
 
 - フェーズ1〜4を実装済み。フェーズ5（実機検証）は、検証機での機能確認まで済んだ（物理ポートは未接続）
-- 開発環境: macOS（arm64）。Mac mini（Go 1.27、Node.js 26、Google Chrome あり）のほか、Go が入っていない MacBook から作業することもある（その場合のビルド・テストは検証機で行う）。Docker・Linux VM は無い
+- 開発環境: macOS（arm64）。Mac mini（Go 1.27、Node.js 26、Google Chrome あり）と MacBook（2026-12-11 に Homebrew で Go 1.27・Node.js 26 を入れた。Google Chrome あり）。goimports は入っていない。Docker・Linux VM は無い
 - 検証機: 下の「検証機」の節を参照
 - 初版は Go標準ライブラリのみで実装した（当時の環境でモジュール・npmを取得できなかったため）。
   2026-12-05 にユーザーと見直して、次のように決めた（理由は README「設計書との差分」）:
   - 差し替えた: XDPプログラムの読み込み → cilium/ebpf（asm、clang不要）、YAML → go.yaml.in/yaml/v3、WebSocket → coder/websocket、グラフ → Apache ECharts（npm＋esbuild）
   - 残した: AF_XDP 本体（slavc/xdp は機能不足）、結果一覧の meta.json 走査（SQLiteはF-17で件数が増えるときに再検討）、Web画面のフレームワークなし（Reactは画面が増えるときに再検討）
-- **Git の状態**: PR #1（ライブラリ差し替え）、PR #2（README 更新・ライセンス同梱・英語版 README）、PR #3（事前チェックで停止したときの終了メッセージ）は main にマージ済み。マージ済みのブランチは削除済み
+- **Git の状態**: PR #1（ライブラリ差し替え）、PR #2（README 更新・ライセンス同梱・英語版 README）、PR #3（事前チェックで停止したときの終了メッセージ）は main にマージ済み。マージ済みのブランチは削除済み。
+  英語・日本語の2言語対応は `feature/i18n` ブランチ（2026-12-11 時点で未マージ・未push。main へのマージと push はユーザーの確認を取ってから）
 - macOS でも `go vet` / `go test` が通る（probe の Linux 専用部分はビルドタグで分け、他OSでは `probe_other.go` のスタブがエラーを返す。fakedut は Linux 専用）
 - 確認済み（2026-12-11、検証機。詳細は README「開発環境で確認したこと」）: `go vet` / `go test`、cilium/ebpf 版XDPプログラム（`XDPFilter`）、lo での AF_XDP（`Loopback`）、
   fakedut 相手の IPv4 5万＋IPv6 5万経路の試験と V-05（`-default`）・V-06（`-reject`）、`testenv/setup.sh`（FRR 8.4.4）で V-03（5万＋5万）と取り消し、FRR 相手の10回連続実行（V-07）
@@ -65,6 +66,7 @@ internal/engine/    engine.go（状態・進捗配信・購読）、run.go（6�
 internal/store/     結果ディレクトリ、Analyze（指標・累積曲線）、CSV出力、プロファイル
 internal/api/       REST（Go 1.22 の ServeMux パターン）、WebSocket は coder/websocket（別オリジンは拒否）
 internal/config/    システム設定（go.yaml.in/yaml/v3、未知のキーはエラー）、試験設定と検証（Resolve）
+internal/i18n/      メッセージカタログ（locales/en.json・ja.json、go:embed）、Message（ID＋引数）、i18n.New のエラー、Accept-Language・-lang の解釈
 web/                src（TypeScript、フレームワークなし、グラフは ECharts）、static（index.html, style.css）、dist（esbuild で1ファイルにまとめたもの、コミット対象、go:embed）
 testenv/            setup.sh（netns＋FRR）、fakedut（FRR不要のソフトウェアDUT、veth と netns を自作）
 ```
@@ -88,15 +90,22 @@ macOS で Web画面を確認する方法: `go build -o <一時ディレクトリ
 
 ## 方針・約束事
 
-- 画面・エラーメッセージ・ログは日本語（利用者は日本のネットワークエンジニア）。コードのコメントは英語
+- 表示言語は英語が既定で、日本語に切り替えられる（Web画面はサイドメニュー、API は Accept-Language、CLI は `-lang ja`）。ブラウザの言語設定では自動で切り替えない。コードのコメントは英語
+- 画面・エラー・警告・イベントの文字は、すべて `internal/i18n/locales/en.json`・`ja.json` のメッセージカタログで管理する。コードに表示用の文字列を直接書かない。
+  サーバは「メッセージID＋引数」（`i18n.M`、エラーは `i18n.New`）で記録・送信し、表示するときに組み立てる。既存の JSON の文字列フィールドは英語のまま残し、`*_msg` を並べて付ける。
+  `events.log` は英語、`events.jsonl` に ID＋引数。数値の引数は3桁区切りで出るので、AS番号・ポート番号・ID などは文字列で渡す
+- メッセージを追加・変更するとき: en.json と ja.json の両方に同じIDで追加し、プレースホルダ（`{name}`、小数桁は `{name:N}`）を揃える。
+  `go test ./internal/i18n` で、両言語のID・プレースホルダの一致、コード（Go と web/src、web/static/index.html）で使うIDがカタログにあること、引数名がプレースホルダと一致すること、使われていないIDがないことを確認する。
+  画面の文字を変えたら英語・日本語の両方で表示を確かめる（英語は長くなりやすいので折り返し・はみ出しに注意）
 - 送受信のホットパス（Template.Write、Arrivals.Handle、TxQueue.Send、RxQueue.Poll）ではメモリ確保とロックを避け、ベンチマークで確認する
 - パケットの組み立て・解析、UPDATE組み立て、経路生成、累積曲線には単体テストを付ける。UPDATEは既知バイト列と照合する
 - フェーズの終わりに、動作確認手順と「実機で確認してほしい項目」を README に書く
-- README は日本語版（README.md）と英語版（README.en.md）を同じ内容に保つ。片方を変えたらもう片方も同じコミットで直す。英語版では画面の表示名などに日本語のラベルを括弧で添える（画面・メッセージは日本語のみのため）
+- README は英語版（README.md、主版）と日本語版（README.ja.md）を同じ内容に保つ。README を変えるときは、両方を同じコミットで直し、章立て・コマンド例・設定例・表・API一覧・チェックリストを揃える。
+  英語版は逐語訳にせず自然な技術英文で書き、画面の表示名は画面の英語表記に合わせる
 - 依存ライブラリの追加・差し替えはユーザーと相談して決める。バイナリは CGO なしの静的バイナリを保つ（SQLite を入れるなら modernc.org/sqlite のような純Go実装）。
   依存を変えたら `make web` で `web/dist/THIRD_PARTY_LICENSES.txt` を作り直し、README のライセンス表も更新する
 - コミット・push・PR作成はユーザーに頼まれたときだけ。main に直接コミットせずブランチを切る。PR のマージはユーザーが行う
-- Web画面のデザイン: 落ち着いた業務ツール。ページ #edf0f3、文字 #1c2633、IPv4/全体 #1e5aa8、IPv6 #0e8173、警告 #a86a12、エラー #b42318。日本語システムフォント、数字は等幅。目立たせるのは実行画面の累積グラフだけ
+- Web画面のデザイン: 落ち着いた業務ツール。ページ #edf0f3、文字 #1c2633、IPv4/全体 #1e5aa8、IPv6 #0e8173、警告 #a86a12、エラー #b42318。フォントは `<html lang>` に合わせる（英語は欧文優先、日本語は日本語システムフォント。`:lang()` で切り替え）、数字は等幅。目立たせるのは実行画面の累積グラフだけ
 
 ## ハマりどころ
 
@@ -113,4 +122,6 @@ macOS で Web画面を確認する方法: `go build -o <一時ディレクトリ
 - `npm ci` で esbuild の postinstall が allowScripts 未承認と警告されるが、プラットフォーム別のバイナリは optionalDependencies で入るのでビルドはできる
 - FRR（8.4.4）相手の試験では、最初の到達がほぼ 500ms か 1000ms ちょうどに揃う（fakedut ではそうならない）。FRR が経路をまとめて FIB に入れるためと思われるが原因は未確認。ツールの不具合と決めつけない
 - `routevolley run` の終了メッセージは終了理由ごとに出し分ける（`endError`、PR #3）。終了コードは全到達で0、それ以外は1
+- 多言語対応より前の結果（meta.json・events.log が日本語のテキストのみで `*_msg` や events.jsonl が無い）は、画面ではそのまま表示する。`*_msg` が無いときにテキストへ戻る処理を消さない
+- WebSocket の `event` は文字列ではなくオブジェクト（`engine.Event`: `at`、`t0_ns`、`msg`、`line`）。CLI の表示は `Event.Text(lang)`
 - WebSocket は `websocket.Accept` の既定で別オリジンを拒否する。リバースプロキシ等でホスト名が変わる構成を足すときは `OriginPatterns` が必要になる

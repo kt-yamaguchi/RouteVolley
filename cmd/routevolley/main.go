@@ -3,11 +3,13 @@
 //	routevolley serve [-c /etc/routevolley/config.yaml]
 //	routevolley run   [-c config.yaml] [-t test.json | -profile NAME]
 //	routevolley version
+//
+// Every command takes -lang en|ja for the language of its output (English
+// by default).
 package main
 
 import (
 	"context"
-	"errors"
 	"flag"
 	"fmt"
 	"log"
@@ -20,6 +22,7 @@ import (
 	"github.com/kt-yamaguchi/routevolley/internal/api"
 	"github.com/kt-yamaguchi/routevolley/internal/config"
 	"github.com/kt-yamaguchi/routevolley/internal/engine"
+	"github.com/kt-yamaguchi/routevolley/internal/i18n"
 	"github.com/kt-yamaguchi/routevolley/internal/store"
 	"github.com/kt-yamaguchi/routevolley/web"
 )
@@ -29,26 +32,28 @@ var version = "0.1.0-dev"
 
 const defaultConfig = "/etc/routevolley/config.yaml"
 
+// lang is the language of the output, chosen with -lang (default English).
+var lang = i18n.EN
+
+// tr returns the text of a message in the output language.
+func tr(id string, kv ...any) string { return i18n.M(id, kv...).Text(lang) }
+
 func usage() {
-	fmt.Fprintf(os.Stderr, `RouteVolley %s — BGP収束性能試験ツール
-
-使い方:
-  routevolley serve   [-c システム設定]                  Web画面とAPIを起動する
-  routevolley run     [-c システム設定] [-t 試験設定.json | -profile 名前]
-                                                     コマンドラインで試験を1回実行する
-  routevolley version                                バージョンを表示する
-
-システム設定の既定値: %s
-`, version, defaultConfig)
+	fmt.Fprint(os.Stderr, tr("cli.usage", "version", version, "config", defaultConfig))
 }
 
 func main() {
 	log.SetFlags(log.LstdFlags | log.Lmicroseconds)
+	l, err := i18n.FromArgs(os.Args[1:])
+	if err != nil {
+		fmt.Fprintln(os.Stderr, tr("cli.error", "err", err))
+		os.Exit(2)
+	}
+	lang = l
 	if len(os.Args) < 2 {
 		usage()
 		os.Exit(2)
 	}
-	var err error
 	switch os.Args[1] {
 	case "serve":
 		err = serve(os.Args[2:])
@@ -63,7 +68,7 @@ func main() {
 		os.Exit(2)
 	}
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "エラー:", err)
+		fmt.Fprintln(os.Stderr, tr("cli.error", "err", i18n.Localize(err, lang)))
 		os.Exit(1)
 	}
 }
@@ -82,7 +87,8 @@ func load(path string) (*config.System, *store.Store, *engine.Engine, error) {
 
 func serve(args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
-	cfgPath := fs.String("c", defaultConfig, "システム設定ファイル")
+	cfgPath := fs.String("c", defaultConfig, tr("cli.flag.config"))
+	fs.String("lang", "en", tr("cli.flag.lang"))
 	fs.Parse(args)
 	sys, st, eng, err := load(*cfgPath)
 	if err != nil {
@@ -93,15 +99,15 @@ func serve(args []string) error {
 	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
 	errc := make(chan error, 1)
 	go func() { errc <- srv.ListenAndServe() }()
-	log.Printf("RouteVolley %s: http://%s/ （ポートA=%s、ポートB=%s、データ=%s）", version, sys.Web.Listen, sys.Ports.A.Ifname, sys.Ports.B.Ifname, sys.DataDir)
+	log.Print(tr("cli.serve.started", "version", version, "listen", sys.Web.Listen, "a", sys.Ports.A.Ifname, "b", sys.Ports.B.Ifname, "data", sys.DataDir))
 	select {
 	case err := <-errc:
 		return err
 	case s := <-sig:
-		log.Printf("%v を受信しました。終了処理をしています", s)
+		log.Print(tr("cli.serve.signal", "signal", s.String()))
 	}
 	if eng.Stop("") == nil {
-		log.Printf("実行中の試験を中止しています（BGPセッションを閉じ、XDPプログラムを外します）")
+		log.Print(tr("cli.serve.aborting"))
 		eng.Wait()
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -111,9 +117,10 @@ func serve(args []string) error {
 
 func run(args []string) error {
 	fs := flag.NewFlagSet("run", flag.ExitOnError)
-	cfgPath := fs.String("c", defaultConfig, "システム設定ファイル")
-	testPath := fs.String("t", "", "試験設定（JSON）。省略時はWeb画面で保存した現在の設定")
-	profile := fs.String("profile", "", "保存済みプロファイル名")
+	cfgPath := fs.String("c", defaultConfig, tr("cli.flag.config"))
+	testPath := fs.String("t", "", tr("cli.flag.test"))
+	profile := fs.String("profile", "", tr("cli.flag.profile"))
+	fs.String("lang", "en", tr("cli.flag.lang"))
 	fs.Parse(args)
 	_, st, eng, err := load(*cfgPath)
 	if err != nil {
@@ -142,7 +149,7 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("試験 %s を開始しました（Ctrl-Cで中止）\n", id)
+	fmt.Println(tr("cli.run.started", "id", id))
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
 	done := make(chan *store.Meta, 1)
@@ -151,17 +158,17 @@ func run(args []string) error {
 	for {
 		select {
 		case <-sig:
-			fmt.Println("\n中止しています…")
+			fmt.Println("\n" + tr("cli.run.aborting"))
 			eng.Stop("")
 		case m := <-ch:
 			switch m.Type {
 			case "event":
-				fmt.Println("  ", m.Data)
+				fmt.Println("  ", m.Data.(engine.Event).Text(lang))
 			case "progress":
 				p := m.Data.(engine.Progress)
 				if p.State == engine.Measuring && p.ElapsedMs > 0 {
-					fmt.Printf("  T0+%6.1fs  到達 %d / %d (%.2f%%)  送信 %d  受信 %d  取りこぼし %d\n",
-						float64(p.ElapsedMs)/1000, p.Reached, p.Total, 100*float64(p.Reached)/float64(max(p.Total, 1)), p.TxProbes, p.RxProbes, p.Drops)
+					fmt.Println("  " + tr("cli.run.progress", "sec", float64(p.ElapsedMs)/1000, "reached", p.Reached, "total", p.Total,
+						"pct", 100*float64(p.Reached)/float64(max(p.Total, 1)), "tx", p.TxProbes, "rx", p.RxProbes, "drops", p.Drops))
 				}
 				lastState = p.State
 			}
@@ -174,51 +181,51 @@ func run(args []string) error {
 
 func report(st *store.Store, m *store.Meta) error {
 	if m == nil {
-		return errors.New("試験結果がありません")
+		return i18n.New("cli.run.no_result")
 	}
 	f := func(v *float64) string {
 		if v == nil {
 			return "—"
 		}
-		return fmt.Sprintf("%.3f ms", *v)
+		return i18n.FormatNumber(*v, 3) + " ms"
 	}
-	fmt.Printf("\n試験 %s: %s %s\n", m.ID, m.EndReason, m.EndDetail)
+	var detail i18n.Message
+	if m.EndDetailMsg != nil {
+		detail = *m.EndDetailMsg
+	} else if m.EndDetail != "" {
+		detail = i18n.Raw(m.EndDetail)
+	}
+	fmt.Println("\n" + tr("cli.run.summary", "id", m.ID, "reason", i18n.WithDetail(i18n.M("end."+m.EndReason), detail)))
 	x := m.Metrics
 	if m.EndReason == store.EndPrecheckFailed {
 		// Measurement never started, so the metrics are all empty.
-		fmt.Println("  計測は行っていません（事前チェックで停止）")
+		fmt.Println("  " + tr("cli.run.no_measure"))
 	} else {
-		fmt.Printf("  到達 %d / %d、最初 %s、50%% %s、90%% %s、99%% %s、100%% %s\n", x.Reached, x.Total, f(x.FirstMs), f(x.P50Ms), f(x.P90Ms), f(x.P99Ms), f(x.P100Ms))
+		fmt.Println("  " + tr("cli.run.metrics", "reached", x.Reached, "total", x.Total, "first", f(x.FirstMs),
+			"p50", f(x.P50Ms), "p90", f(x.P90Ms), "p99", f(x.P99Ms), "p100", f(x.P100Ms)))
 	}
 	for _, s := range m.Sessions {
-		fmt.Printf("  BGP %s: UPDATE送信完了 %s（%d経路、%dメッセージ）\n", s.Peer, f(s.UpdateDoneMs), s.Prefixes, s.Messages)
+		fmt.Println("  " + tr("cli.run.session", "peer", s.Peer, "done", f(s.UpdateDoneMs), "prefixes", s.Prefixes, "messages", s.Messages))
 	}
-	for _, w := range m.Warnings {
-		fmt.Println("  警告:", w)
+	for i, w := range m.Warnings {
+		if i < len(m.WarningsMsg) {
+			w = m.WarningsMsg[i].Text(lang)
+		}
+		fmt.Println("  " + tr("cli.run.warning", "message", w))
 	}
-	fmt.Printf("  結果: %s/results/%s/\n", st.Dir(), m.ID)
+	fmt.Println("  " + tr("cli.run.results", "dir", fmt.Sprintf("%s/results/%s/", st.Dir(), m.ID)))
 	return endError(m.EndReason)
 }
 
 // endError returns the error that makes `run` exit with status 1, worded
 // for each end reason, or nil when every prefix was reached.
 func endError(reason string) error {
-	var msg string
+	id := "cli.end.other"
 	switch reason {
 	case store.EndAllReached:
 		return nil
-	case store.EndPrecheckFailed:
-		msg = "事前チェックでDUTの既存経路を検出したため、計測を開始しませんでした"
-	case store.EndTimeout:
-		msg = "タイムアウトまでに全プレフィックスに到達しませんでした"
-	case store.EndAborted:
-		msg = "試験を中止しました"
-	case store.EndSessionDown:
-		msg = "BGPセッションが切断されたため、試験を終了しました"
-	case store.EndError:
-		msg = "エラーのため、試験を終了しました"
-	default:
-		msg = "全プレフィックスに到達しませんでした"
+	case store.EndPrecheckFailed, store.EndTimeout, store.EndAborted, store.EndSessionDown, store.EndError:
+		id = "cli.end." + reason
 	}
-	return fmt.Errorf("%s（%s）", msg, reason)
+	return i18n.New(id, "reason", reason)
 }

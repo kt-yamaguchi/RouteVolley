@@ -1,9 +1,12 @@
 package routegen
 
 import (
+	"errors"
 	"net/netip"
 	"strings"
 	"testing"
+
+	"github.com/kt-yamaguchi/routevolley/internal/i18n"
 )
 
 func spec(start, step string, n int) BlockSpec {
@@ -77,18 +80,22 @@ func TestValidation(t *testing.T) {
 		s    []BlockSpec
 		want string
 	}{
-		{[]BlockSpec{spec("10.0.0.0/24", "0.0.0.1", 2)}, "合いません"},
-		{[]BlockSpec{spec("10.0.0.1/24", "0.0.1.0", 2)}, "ホスト部"},
-		{[]BlockSpec{spec("255.255.255.0/24", "0.0.1.0", 2)}, "超えます"},
-		{[]BlockSpec{spec("10.0.0.0/24", "::1", 2)}, "ファミリ"},
-		{[]BlockSpec{spec("10.0.0.0/24", "0.0.1.0", 10), spec("10.0.5.0/24", "0.0.1.0", 1)}, "重なって"},
-		{[]BlockSpec{spec("10.0.0.0/16", "0.1.0.0", 1), spec("10.0.200.0/24", "0.0.1.0", 1)}, "重なって"},
-		{[]BlockSpec{spec("ffff:ffff:ffff:ffff:ffff:ffff:ffff:ff00/120", "::100", 2)}, "超えます"},
+		{[]BlockSpec{spec("10.0.0.0/24", "0.0.0.1", 2)}, "err.routegen.step_bits"},
+		{[]BlockSpec{spec("10.0.0.1/24", "0.0.1.0", 2)}, "err.routegen.host_bits"},
+		{[]BlockSpec{spec("255.255.255.0/24", "0.0.1.0", 2)}, "err.routegen.overflow"},
+		{[]BlockSpec{spec("10.0.0.0/24", "::1", 2)}, "err.routegen.step_family"},
+		{[]BlockSpec{spec("10.0.0.0/24", "0.0.1.0", 10), spec("10.0.5.0/24", "0.0.1.0", 1)}, "err.routegen.overlap"},
+		{[]BlockSpec{spec("10.0.0.0/16", "0.1.0.0", 1), spec("10.0.200.0/24", "0.0.1.0", 1)}, "err.routegen.overlap"},
+		{[]BlockSpec{spec("ffff:ffff:ffff:ffff:ffff:ffff:ffff:ff00/120", "::100", 2)}, "err.routegen.overflow"},
 	}
 	for i, c := range bad {
 		_, err := Generate(c.s)
-		if err == nil || !strings.Contains(err.Error(), c.want) {
-			t.Errorf("case %d: err=%v, want %q", i, err, c.want)
+		// block errors are wrapped as "Route block N: ..."
+		if u := errors.Unwrap(err); u != nil && i18n.ID(err) == "err.routegen.block" {
+			err = u
+		}
+		if i18n.ID(err) != c.want {
+			t.Errorf("case %d: err=%v (%s), want %s", i, err, i18n.ID(err), c.want)
 		}
 	}
 	// Adjacent blocks and different families are fine.

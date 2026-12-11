@@ -4,7 +4,7 @@
 set -eu
 cd "$(dirname "$0")"
 if [ ! -x node_modules/.bin/esbuild ]; then
-	echo "web/node_modules がありません。web で npm ci を実行してください" >&2
+	echo "web/node_modules is missing: run npm ci in web/" >&2
 	exit 1
 fi
 node_modules/.bin/tsc -p tsconfig.json
@@ -29,11 +29,11 @@ section() { # name, dir
 		found=1
 	done
 	if [ "$found" = 0 ]; then
-		echo "$1 のライセンスファイルが見つかりません（$2）" >&2
+		echo "No license file found for $1 ($2)" >&2
 		exit 1
 	fi
 }
-printf 'RouteVolley に含まれるサードパーティのソフトウェアとライセンス\n' >"$out"
+printf 'Third-party software included in RouteVolley and its licenses\n' >"$out"
 for pkg in $(node -e '
 	const m = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
 	const s = new Set();

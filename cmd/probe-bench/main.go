@@ -4,6 +4,8 @@
 //
 // Example (ports connected back to back, IPv4 and IPv6, 2 Mpps each, 60 s):
 //
+// Add -lang ja for Japanese output.
+//
 //	probe-bench -tx ens1f1 -rx ens1f0 -family 4 -rate 2000000 -duration 60 -tx-cores 2,3 -rx-cores 4,5
 package main
 
@@ -20,16 +22,23 @@ import (
 	"time"
 
 	"github.com/kt-yamaguchi/routevolley/internal/clock"
+	"github.com/kt-yamaguchi/routevolley/internal/i18n"
 	"github.com/kt-yamaguchi/routevolley/internal/probe"
 	"github.com/kt-yamaguchi/routevolley/internal/routegen"
 )
+
+// lang is the language of the output, chosen with -lang (default English).
+var lang = i18n.EN
+
+// tr returns the text of a message in the output language.
+func tr(id string, kv ...any) string { return i18n.M(id, kv...).Text(lang) }
 
 func cores(s string) []int {
 	var out []int
 	for _, f := range strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == ' ' }) {
 		v, err := strconv.Atoi(f)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "CPU番号 %q が不正です\n", f)
+			fmt.Fprintln(os.Stderr, tr("bench.bad_cpu", "value", f))
 			os.Exit(2)
 		}
 		out = append(out, v)
@@ -38,29 +47,36 @@ func cores(s string) []int {
 }
 
 func main() {
-	txIf := flag.String("tx", "", "送信インターフェース（ポートB）")
-	rxIf := flag.String("rx", "", "受信インターフェース（ポートA）")
-	family := flag.String("family", "4", "アドレスファミリ: 4 / 6 / 46（両方を半分ずつ）")
-	rate := flag.Int("rate", 2_000_000, "送信レート（パケット/秒）= プレフィックス数（1秒周期）")
-	duration := flag.Int("duration", 60, "送信する秒数")
-	txWorkers := flag.Int("tx-workers", 0, "送信ワーカー（キュー）数。0 = -tx-cores の数、未指定なら1")
-	txCores := flag.String("tx-cores", "", "送信に使うCPU（例: 2,3）")
-	rxCores := flag.String("rx-cores", "", "受信に使うCPU（例: 4,5）")
+	l, err := i18n.FromArgs(os.Args[1:])
+	if err != nil {
+		fmt.Fprintln(os.Stderr, tr("cli.error", "err", err))
+		os.Exit(2)
+	}
+	lang = l
+	flag.String("lang", "en", tr("cli.flag.lang"))
+	txIf := flag.String("tx", "", tr("bench.flag.tx"))
+	rxIf := flag.String("rx", "", tr("bench.flag.rx"))
+	family := flag.String("family", "4", tr("bench.flag.family"))
+	rate := flag.Int("rate", 2_000_000, tr("bench.flag.rate"))
+	duration := flag.Int("duration", 60, tr("bench.flag.duration"))
+	txWorkers := flag.Int("tx-workers", 0, tr("bench.flag.tx_workers"))
+	txCores := flag.String("tx-cores", "", tr("bench.flag.tx_cores"))
+	rxCores := flag.String("rx-cores", "", tr("bench.flag.rx_cores"))
 	driver := flag.String("driver", "auto", "auto / afxdp / afpacket")
 	xdpMode := flag.String("xdp-mode", "auto", "auto / zerocopy / copy / generic")
-	dstMAC := flag.String("dst-mac", "", "宛先MAC（省略時は受信インターフェースのMAC＝直結を想定）")
-	src4 := flag.String("src4", "198.51.100.1", "IPv4送信元アドレス")
-	src6 := flag.String("src6", "2001:db8:b::1", "IPv6送信元アドレス")
-	start4 := flag.String("start4", "10.0.0.0/24", "IPv4宛先プレフィックスの開始")
-	start6 := flag.String("start6", "2001:db8:1000::/48", "IPv6宛先プレフィックスの開始")
-	port := flag.Uint("port", 7747, "UDPポート")
+	dstMAC := flag.String("dst-mac", "", tr("bench.flag.dst_mac"))
+	src4 := flag.String("src4", "198.51.100.1", tr("bench.flag.src4"))
+	src6 := flag.String("src6", "2001:db8:b::1", tr("bench.flag.src6"))
+	start4 := flag.String("start4", "10.0.0.0/24", tr("bench.flag.start4"))
+	start6 := flag.String("start6", "2001:db8:1000::/48", tr("bench.flag.start6"))
+	port := flag.Uint("port", 7747, tr("bench.flag.port"))
 	flag.Parse()
 	if *txIf == "" || *rxIf == "" {
 		flag.Usage()
 		os.Exit(2)
 	}
 	if err := bench(*txIf, *rxIf, *family, *rate, *duration, *txWorkers, cores(*txCores), cores(*rxCores), *driver, *xdpMode, *dstMAC, *src4, *src6, *start4, *start6, uint16(*port)); err != nil {
-		fmt.Fprintln(os.Stderr, "エラー:", err)
+		fmt.Fprintln(os.Stderr, tr("cli.error", "err", i18n.Localize(err, lang)))
 		os.Exit(1)
 	}
 }
@@ -76,7 +92,7 @@ func bench(txIf, rxIf, family string, rate, duration, workers int, txc, rxc []in
 	case "46":
 		n4, n6 = rate/2, rate-rate/2
 	default:
-		return fmt.Errorf("-family は 4 / 6 / 46 のいずれかです")
+		return i18n.New("bench.bad_family")
 	}
 	if n4 > 0 {
 		specs = append(specs, routegen.BlockSpec{Start: netip.MustParsePrefix(start4), Step: netip.MustParseAddr("0.0.1.0"), Count: n4})
@@ -126,16 +142,16 @@ func bench(txIf, rxIf, family string, rate, duration, workers int, txc, rxc []in
 	}
 	rx, err := probe.OpenRx(rxIf, probe.Options{Driver: driver, XDPMode: mode, UDPPort: port})
 	if err != nil {
-		return fmt.Errorf("受信側: %w", err)
+		return i18n.New("bench.rx_side", "err", err)
 	}
 	defer rx.Close()
 	tx, err := probe.OpenTx(txIf, probe.Options{Driver: driver, XDPMode: mode, Queues: workers})
 	if err != nil {
-		return fmt.Errorf("送信側: %w", err)
+		return i18n.New("bench.tx_side", "err", err)
 	}
 	defer tx.Close()
-	fmt.Printf("受信 %+v\n送信 %+v\n", rx.Info(), tx.Info())
-	fmt.Printf("プレフィックス %d（IPv4 %d、IPv6 %d）、1秒周期で %d 秒送信します\n", tbl.Len(), n4, n6, duration)
+	fmt.Println(tr("bench.ports", "rx", fmt.Sprintf("%+v", rx.Info()), "tx", fmt.Sprintf("%+v", tx.Info())))
+	fmt.Println(tr("bench.start", "prefixes", tbl.Len(), "v4", n4, "v6", n6, "duration", duration))
 	arr := probe.NewArrivals(tbl, port)
 	arr.Arm(testID, probe.PhaseMeasure)
 	rcv := probe.StartReceiver(rx, arr, rxc)
@@ -146,7 +162,8 @@ func bench(txIf, rxIf, family string, rate, duration, workers int, txc, rxc []in
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 	var lastTx, lastRx uint64
-	fmt.Printf("%6s %12s %12s %14s %14s %10s %6s\n", "秒", "送信pps", "受信pps", "送信累計", "受信累計", "取りこぼし", "遅延")
+	fmt.Printf("%6s %12s %12s %14s %14s %10s %6s\n", tr("bench.col.sec"), tr("bench.col.tx_pps"), tr("bench.col.rx_pps"),
+		tr("bench.col.tx_total"), tr("bench.col.rx_total"), tr("bench.col.drops"), tr("bench.col.late"))
 loop:
 	for {
 		select {
@@ -169,16 +186,16 @@ loop:
 	late, lag := snd.Late()
 	sent := snd.Sent()
 	loss := int64(sent) - int64(c.Received)
-	fmt.Printf("\n結果: 送信 %d、受信 %d、差 %d、カーネル/NICでの取りこぼし %d、到達プレフィックス %d / %d\n", sent, c.Received, loss, rx.Drops(), arr.Reached(), tbl.Len())
-	fmt.Printf("      平均送信レート %.0f pps、送信が遅れた周期 %d（最大 %.1f ms）、破棄 %d（不正 %d）\n", float64(sent)/el, late, float64(lag)/1e6, c.Stale, c.Invalid)
+	fmt.Println("\n" + tr("bench.result", "sent", sent, "received", c.Received, "loss", loss, "drops", rx.Drops(), "reached", arr.Reached(), "total", tbl.Len()))
+	fmt.Println("  " + tr("bench.result2", "rate", float64(sent)/el, "late", late, "lag", float64(lag)/1e6, "stale", c.Stale, "invalid", c.Invalid))
 	if err := snd.Err(); err != nil {
 		return err
 	}
 	if loss == 0 && late == 0 && rx.Drops() == 0 {
-		fmt.Println("判定: 合格（取りこぼしなし、送信遅延なし）")
+		fmt.Println(tr("bench.pass"))
 		return nil
 	}
-	fmt.Println("判定: 不合格")
+	fmt.Println(tr("bench.fail"))
 	os.Exit(1)
 	return nil
 }

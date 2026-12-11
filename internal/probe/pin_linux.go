@@ -1,11 +1,13 @@
 package probe
 
 import (
-	"errors"
 	"fmt"
 	"runtime"
+	"strconv"
 	"syscall"
 	"unsafe"
+
+	"github.com/kt-yamaguchi/routevolley/internal/i18n"
 )
 
 // PinThread locks the calling goroutine to its OS thread and, if cpu >= 0,
@@ -17,12 +19,12 @@ func PinThread(cpu int) error {
 	}
 	var mask [1024 / 64]uint64
 	if cpu >= len(mask)*64 {
-		return errors.New("CPU番号が大きすぎます")
+		return i18n.New("err.probe.cpu_too_large")
 	}
 	mask[cpu/64] |= 1 << (uint(cpu) % 64)
 	_, _, e := syscall.RawSyscall(syscall.SYS_SCHED_SETAFFINITY, 0, uintptr(len(mask)*8), uintptr(unsafe.Pointer(&mask[0])))
 	if e != 0 {
-		return fmt.Errorf("CPU %d への割り当てに失敗しました: %v", cpu, e)
+		return i18n.New("err.probe.cpu_pin", "cpu", strconv.Itoa(cpu), "err", fmt.Sprint(e))
 	}
 	return nil
 }

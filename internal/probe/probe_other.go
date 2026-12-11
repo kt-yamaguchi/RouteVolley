@@ -3,17 +3,18 @@
 package probe
 
 import (
-	"errors"
 	"net"
 	"net/netip"
 	"runtime"
 	"time"
+
+	"github.com/kt-yamaguchi/routevolley/internal/i18n"
 )
 
 // Packet I/O needs Linux (AF_XDP / AF_PACKET). These stubs let the rest of
 // RouteVolley (API, engine, store) be built and tested on other systems.
 
-var errNotLinux = errors.New("プローブの送受信は Linux でのみ動作します")
+var errNotLinux = i18n.New("err.probe.not_linux")
 
 func openXDPTx(string, Options) (TxPort, error)    { return nil, errNotLinux }
 func openXDPRx(string, Options) (RxPort, error)    { return nil, errNotLinux }

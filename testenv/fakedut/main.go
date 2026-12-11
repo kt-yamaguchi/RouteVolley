@@ -30,17 +30,17 @@ import (
 )
 
 var (
-	rate     = flag.Int("rate", 50000, "FIBへの経路インストール速度（経路/秒）、0で即時")
-	delay    = flag.Duration("delay", 50*time.Millisecond, "UPDATE受信からインストール開始までの遅れ")
-	reject   = flag.Int("reject", 0, "N番目ごとの経路をインストールしない（未到達の検証用、0で無効）")
-	deflt    = flag.Bool("default", false, "デフォルトルートがある状態を模擬する（事前チェックの検証用）")
-	as       = flag.Uint("as", 65000, "DUTのAS番号")
-	extmsg   = flag.Bool("extmsg", true, "Extended Message を広告する")
-	testerA  = flag.String("a", "rvA", "テスタ側ポートA（作成するveth）")
-	testerB  = flag.String("b", "rvB", "テスタ側ポートB（作成するveth）")
-	noTester = flag.Bool("no-tester-addr", false, "テスタ側vethにアドレスを設定しない")
-	netA     = flag.String("net-a", "192.0.2.0/30", "ポートA側のIPv4サブネット（テスタ .1、DUT .2）")
-	netB     = flag.String("net-b", "198.51.100.0/30", "ポートB側のIPv4サブネット（テスタ .1、DUT .2）")
+	rate     = flag.Int("rate", 50000, "FIB install rate (routes/s); 0 = immediately")
+	delay    = flag.Duration("delay", 50*time.Millisecond, "delay from receiving an UPDATE to starting to install it")
+	reject   = flag.Int("reject", 0, "do not install every Nth route (to test unreached prefixes); 0 = off")
+	deflt    = flag.Bool("default", false, "simulate an existing default route (to test the pre-check)")
+	as       = flag.Uint("as", 65000, "AS number of the DUT")
+	extmsg   = flag.Bool("extmsg", true, "advertise Extended Message")
+	testerA  = flag.String("a", "rvA", "tester port A (veth to create)")
+	testerB  = flag.String("b", "rvB", "tester port B (veth to create)")
+	noTester = flag.Bool("no-tester-addr", false, "do not set addresses on the tester side veths")
+	netA     = flag.String("net-a", "192.0.2.0/30", "IPv4 subnet on the port A side (tester .1, DUT .2)")
+	netB     = flag.String("net-b", "198.51.100.0/30", "IPv4 subnet on the port B side (tester .1, DUT .2)")
 )
 
 // setPlan replaces the IPv4 addresses of the plan with -net-a / -net-b.
@@ -91,7 +91,7 @@ func main() {
 	flag.Parse()
 	setPlan()
 	if !hasIPv6() {
-		log.Printf("このカーネルではIPv6が無効なため、IPv4だけで動作します")
+		log.Printf("IPv6 is disabled in this kernel; running with IPv4 only")
 	}
 	log.SetFlags(log.Ltime | log.Lmicroseconds)
 	runtime.LockOSThread() // this goroutine moves into the DUT namespace
@@ -151,11 +151,11 @@ func main() {
 		go acceptLoop(ln, f)
 	}
 	go forward(in, out, dutA.HardwareAddr, macA.HardwareAddr, f)
-	log.Printf("fakedut: AS%d、テスタ側 %s（ポートA）/%s（ポートB）。FIBインストール %d 経路/秒。Ctrl-Cで終了（vethも削除されます）", *as, *testerA, *testerB, *rate)
+	log.Printf("fakedut: AS%d, tester side %s (port A) / %s (port B), FIB install %d routes/s. Ctrl-C to quit (the veths are removed too)", *as, *testerA, *testerB, *rate)
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
 	<-sig
-	log.Printf("終了します")
+	log.Printf("Exiting")
 }
 
 // ---- FIB --------------------------------------------------------------------
@@ -265,10 +265,10 @@ func nlri(b []byte, v6 bool) []netip.Prefix {
 
 func peer(c net.Conn, f *fib) {
 	defer c.Close()
-	log.Printf("BGP接続: %s", c.RemoteAddr())
+	log.Printf("BGP connection: %s", c.RemoteAddr())
 	typ, body, err := readMsg(c)
 	if err != nil || typ != bgp.MsgOpen {
-		log.Printf("OPENを受信できません: %v", err)
+		log.Printf("Cannot receive OPEN: %v", err)
 		return
 	}
 	o, err := bgp.DecodeOpen(body)
@@ -295,12 +295,12 @@ func peer(c net.Conn, f *fib) {
 	for {
 		typ, body, err := readMsg(c)
 		if err != nil {
-			log.Printf("BGP切断（%s）: 広報 %d、取り消し %d、%v", c.RemoteAddr(), adds, dels, err)
+			log.Printf("BGP disconnected (%s): announced %d, withdrawn %d, %v", c.RemoteAddr(), adds, dels, err)
 			return
 		}
 		switch typ {
 		case bgp.MsgNotification:
-			log.Printf("NOTIFICATION受信 code=%d sub=%d（広報 %d、取り消し %d）", body[0], body[1], adds, dels)
+			log.Printf("NOTIFICATION received code=%d sub=%d (announced %d, withdrawn %d)", body[0], body[1], adds, dels)
 			return
 		case bgp.MsgUpdate:
 			wl := int(binary.BigEndian.Uint16(body))
@@ -340,7 +340,7 @@ func peer(c net.Conn, f *fib) {
 				}
 			}
 			if time.Since(last) > time.Second {
-				log.Printf("受信中: 広報 %d、取り消し %d", adds, dels)
+				log.Printf("Receiving: announced %d, withdrawn %d", adds, dels)
 				last = time.Now()
 			}
 		}
@@ -373,7 +373,7 @@ func forward(in, out int, src, dst net.HardwareAddr, f *fib) {
 			if err == syscall.EINTR {
 				continue
 			}
-			log.Printf("受信エラー: %v", err)
+			log.Printf("Receive error: %v", err)
 			return
 		}
 		p := buf[:n]
@@ -415,7 +415,7 @@ func forward(in, out int, src, dst net.HardwareAddr, f *fib) {
 		copy(p[0:6], dst)
 		copy(p[6:12], src)
 		if _, _, e := syscall.Syscall6(syscall.SYS_SENDTO, uintptr(out), uintptr(unsafePtr(p)), uintptr(n), 0, 0, 0); e != 0 && e != syscall.ENOBUFS {
-			log.Printf("送信エラー: %v", e)
+			log.Printf("Send error: %v", e)
 		}
 		fwd++
 	}

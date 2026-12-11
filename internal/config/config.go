@@ -4,13 +4,12 @@ package config
 
 import (
 	"encoding/json"
-	"errors"
-	"fmt"
 	"net/netip"
 	"os"
 	"strconv"
 	"strings"
 
+	"github.com/kt-yamaguchi/routevolley/internal/i18n"
 	"github.com/kt-yamaguchi/routevolley/internal/routegen"
 )
 
@@ -44,11 +43,11 @@ type System struct {
 func LoadSystem(path string) (*System, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return nil, fmt.Errorf("システム設定 %s を読めません: %w", path, err)
+		return nil, i18n.New("err.config.read_system", "path", path, "err", err)
 	}
 	var s System
 	if err := UnmarshalYAML(b, &s); err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
+		return nil, i18n.New("err.with_path", "path", path, "err", err)
 	}
 	s.Defaults()
 	return &s, s.Validate()
@@ -75,18 +74,18 @@ func (s *System) Defaults() {
 // Validate checks the system configuration.
 func (s *System) Validate() error {
 	if s.Ports.A.Ifname == "" || s.Ports.B.Ifname == "" {
-		return errors.New("ports.a.ifname と ports.b.ifname を設定してください")
+		return i18n.New("err.config.ports_required")
 	}
 	for _, p := range []Port{s.Ports.A, s.Ports.B} {
 		switch p.Driver {
 		case "auto", "afxdp", "afpacket":
 		default:
-			return fmt.Errorf("driver %q は auto / afxdp / afpacket のいずれかにしてください", p.Driver)
+			return i18n.New("err.config.driver", "value", p.Driver)
 		}
 		switch p.XDPMode {
 		case "auto", "zerocopy", "copy", "generic":
 		default:
-			return fmt.Errorf("xdp_mode %q は auto / zerocopy / copy / generic のいずれかにしてください", p.XDPMode)
+			return i18n.New("err.config.xdp_mode", "value", p.XDPMode)
 		}
 	}
 	return nil
@@ -220,7 +219,7 @@ func ParseTest(b []byte) (*TestConfig, error) {
 	dec := json.NewDecoder(strings.NewReader(string(b)))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&c); err != nil {
-		return nil, fmt.Errorf("試験設定のJSONが不正です: %w", err)
+		return nil, i18n.New("err.config.test_json", "err", err)
 	}
 	c.Defaults()
 	return &c, nil
@@ -243,7 +242,7 @@ func optPrefix(s, what string) (netip.Prefix, error) {
 	}
 	p, err := netip.ParsePrefix(strings.TrimSpace(s))
 	if err != nil {
-		return p, fmt.Errorf("%s %q はアドレス/長の形式で指定してください", what, s)
+		return p, i18n.New("err.config.prefix_format", "what", i18n.M(what), "value", s)
 	}
 	return p, nil
 }
@@ -254,7 +253,7 @@ func optAddr(s, what string) (netip.Addr, error) {
 	}
 	a, err := netip.ParseAddr(strings.TrimSpace(s))
 	if err != nil {
-		return a, fmt.Errorf("%s %q が不正です", what, s)
+		return a, i18n.New("err.config.addr_invalid", "what", i18n.M(what), "value", s)
 	}
 	return a, nil
 }
@@ -263,71 +262,71 @@ func optAddr(s, what string) (netip.Addr, error) {
 func (c *TestConfig) Resolve() (*Resolved, error) {
 	r := &Resolved{}
 	var err error
-	if r.A4, err = optPrefix(c.PortA.IPv4, "ポートAのIPv4アドレス"); err != nil {
+	if r.A4, err = optPrefix(c.PortA.IPv4, "field.port_a_ipv4"); err != nil {
 		return nil, err
 	}
-	if r.A6, err = optPrefix(c.PortA.IPv6, "ポートAのIPv6アドレス"); err != nil {
+	if r.A6, err = optPrefix(c.PortA.IPv6, "field.port_a_ipv6"); err != nil {
 		return nil, err
 	}
-	if r.B4, err = optPrefix(c.PortB.IPv4, "ポートBのIPv4アドレス"); err != nil {
+	if r.B4, err = optPrefix(c.PortB.IPv4, "field.port_b_ipv4"); err != nil {
 		return nil, err
 	}
-	if r.B6, err = optPrefix(c.PortB.IPv6, "ポートBのIPv6アドレス"); err != nil {
+	if r.B6, err = optPrefix(c.PortB.IPv6, "field.port_b_ipv6"); err != nil {
 		return nil, err
 	}
-	if r.GW4, err = optAddr(c.PortB.Gateway4, "ポートBのIPv4ゲートウェイ"); err != nil {
+	if r.GW4, err = optAddr(c.PortB.Gateway4, "field.port_b_gateway4"); err != nil {
 		return nil, err
 	}
-	if r.GW6, err = optAddr(c.PortB.Gateway6, "ポートBのIPv6ゲートウェイ"); err != nil {
+	if r.GW6, err = optAddr(c.PortB.Gateway6, "field.port_b_gateway6"); err != nil {
 		return nil, err
 	}
-	if r.Peer4, err = optAddr(c.BGP.Peer4, "BGPピアのIPv4アドレス"); err != nil {
+	if r.Peer4, err = optAddr(c.BGP.Peer4, "field.peer4"); err != nil {
 		return nil, err
 	}
-	if r.Peer6, err = optAddr(c.BGP.Peer6, "BGPピアのIPv6アドレス"); err != nil {
+	if r.Peer6, err = optAddr(c.BGP.Peer6, "field.peer6"); err != nil {
 		return nil, err
 	}
-	if r.RouterID, err = optAddr(c.BGP.RouterID, "ルータID"); err != nil {
+	if r.RouterID, err = optAddr(c.BGP.RouterID, "field.router_id"); err != nil {
 		return nil, err
 	}
 	if !r.RouterID.IsValid() && r.A4.IsValid() {
 		r.RouterID = r.A4.Addr()
 	}
 	if !r.RouterID.Is4() {
-		return nil, errors.New("ルータIDをIPv4形式で指定してください")
+		return nil, i18n.New("err.config.router_id_ipv4")
 	}
 	if c.BGP.LocalAS == 0 || c.BGP.PeerAS == 0 {
-		return nil, errors.New("自AS番号とDUTのAS番号を指定してください")
+		return nil, i18n.New("err.config.as_required")
 	}
 	if c.BGP.LocalAS == c.BGP.PeerAS {
-		return nil, errors.New("eBGPのみ対応のため、自AS番号とDUTのAS番号は別の値にしてください")
+		return nil, i18n.New("err.config.ebgp_only")
 	}
 	switch c.BGP.Mode {
 	case "active", "passive":
 	default:
-		return nil, errors.New("BGPの接続方式は active か passive にしてください")
+		return nil, i18n.New("err.config.mode")
 	}
 	switch c.BGP.ExtendedMessage {
 	case "auto", "on", "off":
 	default:
-		return nil, errors.New("Extended Message の設定は auto / on / off にしてください")
+		return nil, i18n.New("err.config.extended_message")
 	}
 	if c.BGP.HoldTime != 0 && c.BGP.HoldTime < 3 {
-		return nil, errors.New("Hold Timeは0または3秒以上にしてください")
+		return nil, i18n.New("err.config.hold_time")
 	}
 	if c.Probe.PeriodMs != 1000 {
-		return nil, errors.New("初版のプローブ送信周期は1000msのみ対応しています")
+		return nil, i18n.New("err.config.period")
 	}
 	if c.Test.TimeoutSec < 1 {
-		return nil, errors.New("タイムアウトは1秒以上にしてください")
+		return nil, i18n.New("err.config.timeout")
 	}
 	if len(c.Blocks) == 0 {
-		return nil, errors.New("経路ブロックを1つ以上指定してください")
+		return nil, i18n.New("err.config.blocks_required")
 	}
 	for i, b := range c.Blocks {
 		s, err := b.spec()
 		if err != nil {
-			return nil, fmt.Errorf("経路ブロック%d: %w", i+1, err)
+			return nil, i18n.New("err.config.block", "n", i+1, "err", err)
 		}
 		if s.Start.Addr().Is6() {
 			r.HasV6 = true
@@ -337,33 +336,34 @@ func (c *TestConfig) Resolve() (*Resolved, error) {
 		r.Specs = append(r.Specs, s)
 	}
 	type need struct {
-		ok   bool
-		what string
+		ok     bool
+		family string
+		what   string // field.* message ID
 	}
 	checks := []need{}
 	if r.HasV4 {
 		checks = append(checks,
-			need{r.A4.IsValid() && r.A4.Addr().Is4(), "IPv4経路があるため、ポートAのIPv4アドレスが必要です"},
-			need{r.B4.IsValid() && r.B4.Addr().Is4(), "IPv4経路があるため、ポートBのIPv4アドレスが必要です"},
-			need{r.GW4.Is4(), "IPv4経路があるため、ポートBのIPv4ゲートウェイ（DUTのアドレス）が必要です"},
+			need{r.A4.IsValid() && r.A4.Addr().Is4(), "IPv4", "field.port_a_ipv4"},
+			need{r.B4.IsValid() && r.B4.Addr().Is4(), "IPv4", "field.port_b_ipv4"},
+			need{r.GW4.Is4(), "IPv4", "field.port_b_gateway4_dut"},
 		)
 		if !c.BGP.Combined || !r.Peer6.IsValid() {
-			checks = append(checks, need{r.Peer4.Is4(), "IPv4経路があるため、BGPピアのIPv4アドレスが必要です"})
+			checks = append(checks, need{r.Peer4.Is4(), "IPv4", "field.peer4"})
 		}
 	}
 	if r.HasV6 {
 		checks = append(checks,
-			need{r.A6.IsValid() && r.A6.Addr().Is6(), "IPv6経路があるため、ポートAのIPv6アドレスが必要です"},
-			need{r.B6.IsValid() && r.B6.Addr().Is6(), "IPv6経路があるため、ポートBのIPv6アドレスが必要です"},
-			need{r.GW6.Is6(), "IPv6経路があるため、ポートBのIPv6ゲートウェイ（DUTのアドレス）が必要です"},
+			need{r.A6.IsValid() && r.A6.Addr().Is6(), "IPv6", "field.port_a_ipv6"},
+			need{r.B6.IsValid() && r.B6.Addr().Is6(), "IPv6", "field.port_b_ipv6"},
+			need{r.GW6.Is6(), "IPv6", "field.port_b_gateway6_dut"},
 		)
 		if !c.BGP.Combined || !r.Peer4.IsValid() {
-			checks = append(checks, need{r.Peer6.Is6(), "IPv6経路があるため、BGPピアのIPv6アドレスが必要です"})
+			checks = append(checks, need{r.Peer6.Is6(), "IPv6", "field.peer6"})
 		}
 	}
 	for _, n := range checks {
 		if !n.ok {
-			return nil, errors.New(n.what)
+			return nil, i18n.New("err.config.need", "family", n.family, "what", i18n.M(n.what))
 		}
 	}
 	return r, nil
@@ -373,17 +373,17 @@ func (b Block) spec() (routegen.BlockSpec, error) {
 	var s routegen.BlockSpec
 	p, err := netip.ParsePrefix(strings.TrimSpace(b.Start))
 	if err != nil {
-		return s, fmt.Errorf("開始プレフィックス %q が不正です", b.Start)
+		return s, i18n.New("err.config.start_prefix", "value", b.Start)
 	}
 	st, err := netip.ParseAddr(strings.TrimSpace(b.Step))
 	if err != nil {
-		return s, fmt.Errorf("増分 %q が不正です（例: 0.0.1.0、0:0:1::）", b.Step)
+		return s, i18n.New("err.config.step", "value", b.Step)
 	}
 	s.Start, s.Step, s.Count = p, st, b.Count
 	for _, f := range strings.Fields(b.ASPath) {
 		as, err := strconv.ParseUint(f, 10, 32)
 		if err != nil {
-			return s, fmt.Errorf("AS_PATH %q が不正です", b.ASPath)
+			return s, i18n.New("err.config.as_path", "value", b.ASPath)
 		}
 		s.Attrs.ASPath = append(s.Attrs.ASPath, uint32(as))
 	}
@@ -395,7 +395,7 @@ func (b Block) spec() (routegen.BlockSpec, error) {
 	case "incomplete":
 		s.Attrs.Origin = routegen.OriginIncomplete
 	default:
-		return s, fmt.Errorf("ORIGIN %q は igp / egp / incomplete のいずれかにしてください", b.Origin)
+		return s, i18n.New("err.config.origin", "value", b.Origin)
 	}
 	s.Attrs.MED = b.MED
 	for _, f := range strings.FieldsFunc(b.Communities, func(r rune) bool { return r == ' ' || r == ',' }) {
@@ -408,7 +408,7 @@ func (b Block) spec() (routegen.BlockSpec, error) {
 	if b.NextHop != "" {
 		nh, err := netip.ParseAddr(strings.TrimSpace(b.NextHop))
 		if err != nil {
-			return s, fmt.Errorf("NEXT_HOP %q が不正です", b.NextHop)
+			return s, i18n.New("err.config.next_hop", "value", b.NextHop)
 		}
 		s.Attrs.NextHop = nh
 	}

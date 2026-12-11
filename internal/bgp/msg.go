@@ -8,9 +8,10 @@ package bgp
 
 import (
 	"encoding/binary"
-	"errors"
 	"fmt"
 	"net/netip"
+
+	"github.com/kt-yamaguchi/routevolley/internal/i18n"
 )
 
 // Message types.
@@ -130,7 +131,7 @@ func EncodeOpen(as uint32, hold uint16, routerID netip.Addr, fams []Family, extM
 // DecodeOpen parses an OPEN body (after the 19-byte header).
 func DecodeOpen(body []byte) (*Open, error) {
 	if len(body) < 10 {
-		return nil, errors.New("OPENが短すぎます")
+		return nil, i18n.New("err.bgp.open_short")
 	}
 	o := &Open{
 		Version:  body[0],
@@ -141,13 +142,13 @@ func DecodeOpen(body []byte) (*Open, error) {
 	optLen := int(body[9])
 	opt := body[10:]
 	if len(opt) < optLen {
-		return nil, errors.New("OPENのオプション長が不正です")
+		return nil, i18n.New("err.bgp.open_optlen")
 	}
 	opt = opt[:optLen]
 	for len(opt) >= 2 {
 		typ, l := opt[0], int(opt[1])
 		if len(opt) < 2+l {
-			return nil, errors.New("OPENのオプションが壊れています")
+			return nil, i18n.New("err.bgp.open_opt")
 		}
 		val := opt[2 : 2+l]
 		opt = opt[2+l:]
@@ -157,7 +158,7 @@ func DecodeOpen(body []byte) (*Open, error) {
 		for len(val) >= 2 {
 			code, cl := val[0], int(val[1])
 			if len(val) < 2+cl {
-				return nil, errors.New("ケーパビリティが壊れています")
+				return nil, i18n.New("err.bgp.capability")
 			}
 			cv := val[2 : 2+cl]
 			val = val[2+cl:]
@@ -202,12 +203,15 @@ type NotificationError struct {
 	Sent          bool
 }
 
-func (e *NotificationError) Error() string {
-	dir := "受信"
+func (e *NotificationError) Error() string { return e.Message().String() }
+
+// Message returns the message of the error (i18n.Messager).
+func (e *NotificationError) Message() i18n.Message {
+	id := "err.bgp.notification_rx"
 	if e.Sent {
-		dir = "送信"
+		id = "err.bgp.notification_tx"
 	}
-	return fmt.Sprintf("NOTIFICATION%s: %s (code %d, subcode %d)", dir, notificationText(e.Code, e.Subcode), e.Code, e.Subcode)
+	return i18n.M(id, "text", notificationText(e.Code, e.Subcode), "code", int(e.Code), "subcode", int(e.Subcode))
 }
 
 func notificationText(code, sub uint8) string {
