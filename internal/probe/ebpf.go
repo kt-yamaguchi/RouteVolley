@@ -139,11 +139,35 @@ func (f *xdpFilter) setSocket(queue, fd int) error {
 // attach attaches the program to the interface as a BPF link, which the
 // kernel detaches when the link is closed or the process exits.
 func (f *xdpFilter) attach(ifindex int, generic bool) (link.Link, error) {
+	return attachXDP(f.prog, ifindex, generic)
+}
+
+// loadXDPPassProgram loads a program that hands every frame to the kernel
+// (XDP_PASS). It is attached to the TX-only port: some drivers (ixgbe) set up
+// the XDP TX rings used by AF_XDP zero-copy transmit only while an XDP
+// program is attached, and reject the TX wakeup with EINVAL otherwise.
+func loadXDPPassProgram() (*ebpf.Program, error) {
+	prog, err := ebpf.NewProgram(&ebpf.ProgramSpec{
+		Name:    "rv_pass",
+		Type:    ebpf.XDP,
+		License: "GPL",
+		Instructions: asm.Instructions{
+			asm.Mov.Imm(asm.R0, xdpPass),
+			asm.Return(),
+		},
+	})
+	if err != nil {
+		return nil, i18n.New("err.probe.xdp_load", "err", err)
+	}
+	return prog, nil
+}
+
+func attachXDP(prog *ebpf.Program, ifindex int, generic bool) (link.Link, error) {
 	flags := link.XDPDriverMode
 	if generic {
 		flags = link.XDPGenericMode
 	}
-	return link.AttachXDP(link.XDPOptions{Program: f.prog, Interface: ifindex, Flags: flags})
+	return link.AttachXDP(link.XDPOptions{Program: prog, Interface: ifindex, Flags: flags})
 }
 
 func (f *xdpFilter) Close() {

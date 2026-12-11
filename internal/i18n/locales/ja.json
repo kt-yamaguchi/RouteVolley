@@ -183,6 +183,7 @@
  "err.probe.ring_size": "リングサイズの設定に失敗しました: {err}",
  "err.probe.socket_filter": "ソケットフィルタの設定に失敗しました: {err}",
  "err.probe.tx_timeout": "送信完了待ちがタイムアウトしました",
+ "err.probe.tx_wakeup": "送信キュー {queue} の送信を開始できません: {err}（ドライバがAF_XDPのゼロコピー送信に対応していない可能性があります。システム設定でポートBの xdp_mode を copy にしてください）",
  "err.probe.umem_alloc": "UMEMの確保に失敗しました: {err}",
  "err.probe.umem_reg": "UMEMの登録に失敗しました: {err}",
  "err.probe.unknown_driver": "不明なドライバ \"{driver}\"",

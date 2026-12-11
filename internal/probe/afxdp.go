@@ -6,12 +6,15 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strconv"
 	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
 
+	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/link"
 	"github.com/kt-yamaguchi/routevolley/internal/i18n"
 )
@@ -98,6 +101,7 @@ type xsk struct {
 	rx       ring
 	tx       ring
 	zerocopy bool
+	queue    int
 }
 
 func setsockoptPtr(fd, opt int, p unsafe.Pointer, l uintptr) error {
@@ -115,9 +119,18 @@ func newXSK(ifindex, queue int, rx, tx bool, frames uint32, bindMode string) (*x
 	if err != nil {
 		return nil, i18n.New("err.probe.afxdp_socket", "err", err)
 	}
-	s := &xsk{fd: fd, frames: frames}
+	s := &xsk{fd: fd, frames: frames, queue: queue}
 	fail := func(e error) (*xsk, error) { s.close(); return nil, e }
-	s.umem, err = syscall.Mmap(-1, 0, int(frames)*xskFrameSize, syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_PRIVATE|syscall.MAP_ANONYMOUS|syscall.MAP_POPULATE)
+	// A TX-only socket gets extra frames after its TX frames for the fill
+	// ring. In zero-copy mode the driver takes the RX buffers of this queue
+	// from the socket's UMEM too, so without them every frame that arrives
+	// on the queue (ARP and ND replies, BGP) would be dropped. Those frames
+	// are passed to the kernel (XDP_PASS) and recycled inside the driver.
+	extra := uint32(0)
+	if tx && !rx {
+		extra = txOnlyFillFrames
+	}
+	s.umem, err = syscall.Mmap(-1, 0, int(frames+extra)*xskFrameSize, syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_PRIVATE|syscall.MAP_ANONYMOUS|syscall.MAP_POPULATE)
 	if err != nil {
 		return fail(i18n.New("err.probe.umem_alloc", "err", err))
 	}
@@ -131,6 +144,8 @@ func newXSK(ifindex, queue int, rx, tx bool, frames uint32, bindMode string) (*x
 	fillN, compN, rxN, txN := uint32(64), uint32(64), uint32(0), uint32(0)
 	if rx {
 		fillN, rxN = frames, frames/2
+	} else if extra > 0 {
+		fillN = extra
 	}
 	if tx {
 		compN, txN = frames, frames/2
@@ -200,6 +215,12 @@ func newXSK(ifindex, queue int, rx, tx bool, frames uint32, bindMode string) (*x
 			*s.fill.addr(i) = uint64(i) * xskFrameSize
 		}
 		atomic.StoreUint32(s.fill.prod, fillN)
+	} else if extra > 0 {
+		// the frames after the TX frames, for receiving on this queue
+		for i := uint32(0); i < extra; i++ {
+			*s.fill.addr(i) = uint64(frames+i) * xskFrameSize
+		}
+		atomic.StoreUint32(s.fill.prod, extra)
 	}
 	return s, nil
 }
@@ -221,8 +242,18 @@ func (s *xsk) close() {
 	}
 }
 
-func (s *xsk) kick() {
-	_, _, _ = syscall.Syscall6(syscall.SYS_SENDTO, uintptr(s.fd), 0, 0, syscall.MSG_DONTWAIT, 0, 0)
+// kick asks the kernel to process the TX ring. Errors that only mean "busy
+// now" (or a link that is briefly down) are ignored; any other error means
+// the driver will never send from this socket, and is returned so that the
+// sender stops instead of waiting for completions forever. ixgbe in
+// zero-copy mode returns EINVAL when no XDP program is attached.
+func (s *xsk) kick() error {
+	_, _, e := syscall.Syscall6(syscall.SYS_SENDTO, uintptr(s.fd), 0, 0, syscall.MSG_DONTWAIT, 0, 0)
+	switch e {
+	case 0, syscall.EAGAIN, syscall.EBUSY, syscall.ENOBUFS, syscall.ENETDOWN:
+		return nil
+	}
+	return i18n.New("err.probe.tx_wakeup", "queue", strconv.Itoa(s.queue), "err", e)
 }
 
 type xdpStats struct {
@@ -261,6 +292,8 @@ type xdpTxPort struct {
 	info PortInfo
 	qs   []TxQueue
 	xs   []*xsk
+	prog *ebpf.Program
+	link link.Link
 }
 
 func openXDPTx(ifname string, o Options) (TxPort, error) {
@@ -274,6 +307,14 @@ func openXDPTx(ifname string, o Options) (TxPort, error) {
 		n = min(max(n, 1), nq)
 	}
 	p := &xdpTxPort{info: PortInfo{Ifname: ifname, MAC: ifi.HardwareAddr.String(), Driver: "afxdp", Queues: n, NICQ: nq}}
+	if o.XDPMode != "copy" && o.XDPMode != "generic" {
+		// Zero-copy may be used: attach an XDP_PASS program so that drivers
+		// that need one for AF_XDP zero-copy TX (ixgbe) can send.
+		if err := p.attachPass(ifi.Index, ifname); err != nil {
+			p.Close()
+			return nil, err
+		}
+	}
 	for q := 0; q < n; q++ {
 		s, err := newXSK(ifi.Index, q, false, true, 4096, o.XDPMode)
 		if err != nil {
@@ -295,6 +336,41 @@ func (p *xdpTxPort) Info() PortInfo    { return p.info }
 func (p *xdpTxPort) Close() error {
 	for _, s := range p.xs {
 		s.close()
+	}
+	if p.link != nil {
+		p.link.Close()
+		p.link = nil
+	}
+	if p.prog != nil {
+		p.prog.Close()
+		p.prog = nil
+	}
+	return nil
+}
+
+// attachPass attaches the XDP_PASS program in native mode. When the
+// interface already has an XDP program (for example the same interface is
+// also the RX port), that program serves the same purpose and nothing is
+// attached. If native mode is not supported, zero-copy is not possible
+// either, and the sockets fall back to copy mode, so that is not an error.
+func (p *xdpTxPort) attachPass(ifindex int, ifname string) error {
+	prog, err := loadXDPPassProgram()
+	if err != nil {
+		return err
+	}
+	up := carrierUp(ifname)
+	l, err := attachXDP(prog, ifindex, false)
+	if err != nil {
+		prog.Close()
+		if errors.Is(err, syscall.EBUSY) || errors.Is(err, syscall.EEXIST) ||
+			errors.Is(err, syscall.EOPNOTSUPP) || errors.Is(err, syscall.EINVAL) {
+			return nil
+		}
+		return i18n.New("err.probe.xdp_attach", "err", err)
+	}
+	p.prog, p.link = prog, l
+	if up {
+		waitCarrier(ifname, linkWait)
 	}
 	return nil
 }
@@ -333,7 +409,9 @@ func (q *xdpTxQueue) Send(n int, fill func([]byte, int) int) (int, error) {
 	}
 	if k > 0 || inflight > 0 {
 		if t.needWakeup() {
-			s.kick()
+			if err := s.kick(); err != nil {
+				return int(k), err
+			}
 		}
 	}
 	return int(k), nil
@@ -347,7 +425,9 @@ func (q *xdpTxQueue) Flush() error {
 			return nil
 		}
 		if q.s.tx.needWakeup() {
-			q.s.kick()
+			if err := q.s.kick(); err != nil {
+				return err
+			}
 		}
 		if time.Now().After(deadline) {
 			return i18n.New("err.probe.tx_timeout")
@@ -399,6 +479,7 @@ func openXDPRx(ifname string, o Options) (RxPort, error) {
 		return nil, err
 	}
 	// Attach: native mode first unless generic is requested.
+	up := carrierUp(ifname)
 	generic := false
 	switch o.XDPMode {
 	case "generic":
@@ -419,6 +500,10 @@ func openXDPRx(ifname string, o Options) (RxPort, error) {
 			return nil, i18n.New("err.probe.xdp_busy", "ifname", ifname)
 		}
 		return nil, i18n.New("err.probe.xdp_attach", "err", err)
+	}
+	if up && !generic {
+		// some drivers (ixgbe) reset the link when an XDP program is attached
+		waitCarrier(ifname, linkWait)
 	}
 	bindMode := o.XDPMode
 	if generic {
@@ -504,3 +589,29 @@ func (q *xdpRxQueue) Poll(h func([]byte)) (int, error) {
 }
 
 func (q *xdpRxQueue) Close() error { return nil }
+
+// txOnlyFillFrames is the number of UMEM frames given to the fill ring of a
+// TX-only socket (a power of two, the size of the fill ring).
+const txOnlyFillFrames = 512
+
+// linkWait is how long to wait for the link to come back after attaching an
+// XDP program. ixgbe resets the port on attach; at 1 Gbit/s copper the link
+// takes about 4 seconds to come back.
+const linkWait = 15 * time.Second
+
+// carrierUp reports whether the interface has carrier.
+func carrierUp(ifname string) bool {
+	b, err := os.ReadFile(filepath.Join("/sys/class/net", ifname, "carrier"))
+	return err == nil && len(b) > 0 && b[0] == '1'
+}
+
+// waitCarrier waits until the interface has carrier again, at most d. The
+// reset done by the driver turns the carrier off before the attach returns,
+// so a link that is still up here has not been reset. When the link does
+// not come back, the caller goes on: ARP/ND resolution and BGP report it.
+func waitCarrier(ifname string, d time.Duration) {
+	deadline := time.Now().Add(d)
+	for !carrierUp(ifname) && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+	}
+}
