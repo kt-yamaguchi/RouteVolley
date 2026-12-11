@@ -253,11 +253,22 @@ Checked after replacing libraries (2026-12-05, on macOS, no Linux machine):
 - WebSocket: the current state arrives first, connections from pages on other origins are rejected (403), and browsers can connect
 - ECharts: the charts on result details, comparison and the run screen; tooltips; zooming with the wheel; the zoomed range is kept when switching between counts and percentages (Chrome)
 
+Checked on the test machine (2026-12-11): Ubuntu 24.04.5, kernel 6.8, 2 × Xeon Silver 4110 (32 cores), 256 GB memory, Intel X550 (ixgbe).
+The physical ports were not cabled yet, so **only functions** were checked, in the veth + netns test environments (AF_XDP in copy/native mode):
+
+- `go vet ./...` and `go test ./...`
+- The cilium/ebpf version of the XDP program passes the kernel verifier and redirects only probes to AF_XDP (`XDPFilter`); AF_XDP send and receive on lo (`Loopback`)
+- A test against fakedut with 50,000 IPv4 + **50,000 IPv6** routes runs to the end (all reached, no drops). With an installation rate of 20,000 routes/s, 100% was reached at 5.5 s, as expected (the idea of V-04)
+- With fakedut: the pre-check stops the test (`-default`, V-05), and unreached prefixes are detected (`-reject 1000` gives exactly 100 unreached, V-06)
+- With `testenv/setup.sh` (FRR 8.4.4), 50,000 IPv4 + 50,000 IPv6 routes are advertised, FRR learns the same numbers, and they go back to 0 after withdrawal. All prefixes were reached
+- Ten runs in a row against FRR under the same conditions all end normally (V-07; 100% reached in 3.0–4.0 s)
+- `serve` starts and `/api/status` responds (not yet operated from a browser)
+
 ## Items to verify on real hardware
 
 ### Phase 1 (AF_XDP performance)
 
-- [ ] `sudo go test ./internal/probe -run XDPFilter -v` passes (runs the XDP program in the kernel to check that only probes are redirected to AF_XDP; not yet run on a real machine since the switch to cilium/ebpf)
+- [x] `sudo go test ./internal/probe -run XDPFilter -v` passes (runs the XDP program in the kernel to check that only probes are redirected to AF_XDP; checked on the test machine on 2026-12-11)
 - [ ] `probe-bench` sends and receives 2 million packets/s for 60 seconds without loss, for both IPv4 and IPv6 (V-01)
 - [ ] The receive and send modes shown are `zerocopy/native` (if not, check the NIC driver and `xdp_mode`)
 - [ ] With a suitable combination of `-tx-cores` / `-rx-cores` and the number of workers, no send period runs late
@@ -265,16 +276,16 @@ Checked after replacing libraries (2026-12-05, on macOS, no Linux machine):
 
 ### Phase 2 (BGP)
 
-- [ ] With FRRouting (`testenv/setup.sh`), advertise 1 million IPv4 + 1 million IPv6 routes and check that FRR learns the same number (V-03), and that it goes back to 0 after withdrawal
-- [ ] **IPv6 route advertisement and tests** (MP_REACH/MP_UNREACH have not been checked on real hardware, because the development environment had no IPv6)
+- [ ] With FRRouting (`testenv/setup.sh`), advertise 1 million IPv4 + 1 million IPv6 routes and check that FRR learns the same number (V-03), and that it goes back to 0 after withdrawal (checked with 50,000 IPv4 + 50,000 IPv6)
+- [x] **IPv6 route advertisement and tests** (MP_REACH/MP_UNREACH checked with FRR and fakedut in the test environments; not yet with a real router)
 - [ ] Writing UPDATEs for 2 million routes completes within 1 second (V-02; unless limited by the DUT's receive window)
 - [ ] Passive connection (DUT connects to the tester), a DUT without Extended Message support, IPv4 and IPv6 in a single session
 
 ### Phase 3 (test engine)
 
-- [ ] In a test environment, a test runs to the end and all prefixes are reached and the cumulative curve is written
-- [ ] With a default route on the DUT, the test stops at the pre-check (V-05); with some routes filtered, unreached prefixes are reported correctly (V-06)
-- [ ] Ten runs in a row under the same conditions all end normally (V-07)
+- [x] In a test environment, a test runs to the end and all prefixes are reached and the cumulative curve is written
+- [x] With a default route on the DUT, the test stops at the pre-check (V-05); with some routes filtered, unreached prefixes are reported correctly (V-06) (checked with fakedut `-default` / `-reject`; not yet with a real router)
+- [x] Ten runs in a row under the same conditions all end normally (V-07; checked with FRR in the test environment)
 
 ### Phase 4 (Web UI)
 
