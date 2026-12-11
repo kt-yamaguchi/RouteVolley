@@ -49,7 +49,40 @@ export interface Summary {
 }
 
 export interface Status {
-  version: string; progress: Progress; live: LivePoint[]; ports: PortStatus[]; last_result?: Summary | null;
+  version: string; progress: Progress; live: LivePoint[]; ports: PortStatus[]; last_result?: Summary | null; inject: InjectStatus;
+}
+
+// ---- route injection ----------------------------------------------------------
+
+export interface InjectRoutes { count: number; method: string; start: string; min_len: number; max_len: number }
+
+export interface InjectConfig {
+  family: string;
+  port_a: { ipv4: string; ipv6: string };
+  bgp: TestConfig["bgp"];
+  ipv4: InjectRoutes;
+  ipv6: InjectRoutes;
+  attrs: { communities: string; large_communities: string; as_path: string };
+  stop: string;
+}
+
+export interface FamilyPlan {
+  family: string; count: number; method: string; first: string; last: string; span_pct: number; lengths: Record<string, number>;
+}
+
+export interface InjectSession {
+  peer: string; families: string[]; state: string; detail?: string; detail_msg?: Msg | null;
+  routes: number; advertised: number; update_done_ms?: number | null; rx_updates: number;
+}
+
+export interface InjectStatus {
+  state: string; started_at?: string | null; elapsed_ms: number; total: number; advertised: number;
+  update_done_ms?: number | null; rx_updates: number; as_path?: string; plans?: FamilyPlan[] | null;
+  sessions: InjectSession[] | null; error?: string; error_msg?: Msg | null; error_at?: string | null;
+}
+
+export interface InjectValidation {
+  ok: boolean; error?: string; error_id?: string; routes?: number; as_path?: string; plans?: FamilyPlan[] | null;
 }
 
 export interface SessionResult {
@@ -120,13 +153,21 @@ export const api = {
   curve: (id: string) => call<Curve>("GET", `/api/tests/${id}/curve`),
   unreached: (id: string, limit = 500) => call<{ total: number; prefixes: string[] }>("GET", `/api/tests/${id}/unreached?limit=${limit}`),
   events: (id: string) => call<Ev[]>("GET", `/api/tests/${id}/events?format=json`),
+  injectConfig: () => call<InjectConfig>("GET", "/api/inject/config"),
+  saveInjectConfig: (c: InjectConfig) => call<InjectValidation>("PUT", "/api/inject/config", c),
+  validateInject: (c: InjectConfig) => call<InjectValidation>("POST", "/api/inject/validate", c),
+  injectStart: (c?: InjectConfig) => call<InjectStatus>("POST", "/api/inject/start", c),
+  injectStop: () => call<InjectStatus>("POST", "/api/inject/stop"),
+  injectStatus: () => call<InjectStatus>("GET", "/api/inject/status"),
 };
 
 export type WsMessage =
   | { type: "status"; data: Status }
   | { type: "progress"; data: Progress }
   | { type: "event"; data: Ev }
-  | { type: "done"; data: Done };
+  | { type: "done"; data: Done }
+  | { type: "inject"; data: InjectStatus }
+  | { type: "inject_event"; data: Ev };
 
 // Live connection with automatic reconnect.
 export function connectWS(onMsg: (m: WsMessage) => void, onState: (up: boolean) => void) {

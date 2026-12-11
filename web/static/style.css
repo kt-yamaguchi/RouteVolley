@@ -135,6 +135,7 @@ button.link { border: none; background: none; color: var(--blue); padding: 0; te
 .steps li.done { border-color: #8fb3e0; color: var(--ink); }
 .steps li.now { border-color: var(--blue); color: var(--ink); font-weight: 700; }
 .steps li.fail { border-color: var(--red); color: var(--red); }
+.steps.four { grid-template-columns: repeat(4, 1fr); }
 
 /* the live curve */
 .curve-wrap { position: relative; width: 100%; height: 360px; }
@@ -156,3 +157,9 @@ pre.log { background: #17202b; color: #d8e0e8; font-size: .78rem; line-height: 1
 .blocks [name=count] { min-width: 7rem; }
 .blocks [name=med] { min-width: 4.5rem; }
 .blocks button { white-space: nowrap; }
+[hidden] { display: none !important; }
+.fields.wide { grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); }
+.inj-fam { border-top: 3px solid var(--blue); padding-top: .4rem; }
+.inj-fam.ipv6 { border-top-color: var(--teal); }
+.inj-fam h3 { margin: .2rem 0 .6rem; }
+code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: .88em; background: #eef1f4; padding: .05rem .3rem; border-radius: var(--radius-s); overflow-wrap: anywhere; }
