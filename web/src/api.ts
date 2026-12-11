@@ -1,5 +1,7 @@
 // Types and HTTP/WebSocket helpers for the RouteVolley API.
 
+import { currentLang, Msg } from "./i18n.js";
+
 export interface Block {
   start: string; step: string; count: number;
   as_path?: string; origin?: string; med?: number | null; communities?: string; next_hop?: string;
@@ -24,11 +26,11 @@ export interface Metrics {
 }
 
 export interface SessionStatus {
-  peer: string; families: string[]; state: string; detail?: string; update_done_ms?: number | null; rx_updates: number;
+  peer: string; families: string[]; state: string; detail?: string; detail_msg?: Msg | null; update_done_ms?: number | null; rx_updates: number;
 }
 
 export interface Progress {
-  state: string; test_id?: string; message?: string; error?: string;
+  state: string; test_id?: string; message?: string; message_msg?: Msg | null; error?: string; error_msg?: Msg | null;
   elapsed_ms: number; timeout_sec: number;
   total: number; total_v4: number; total_v6: number;
   reached: number; reached_v4: number; reached_v6: number;
@@ -52,18 +54,18 @@ export interface Status {
 
 export interface SessionResult {
   peer: string; families: string[]; prefixes: number; messages: number; bytes: number; max_msg_len: number;
-  four_octet_as: boolean; extended_msg: boolean; hold_time: number; update_done_ms: number | null; rx_updates: number; down?: string;
+  four_octet_as: boolean; extended_msg: boolean; hold_time: number; update_done_ms: number | null; rx_updates: number; down?: string; down_msg?: Msg | null;
 }
 
 export interface PortInfo { ifname: string; mac: string; driver: string; mode: string; queues: number; nic_queues: number }
 
 export interface Meta {
   id: string; test_id: number; version: string; started_at: string; t0_at?: string; ended_at: string;
-  end_reason: string; end_detail?: string; config: TestConfig; port_a: PortInfo; port_b: PortInfo;
+  end_reason: string; end_detail?: string; end_detail_msg?: Msg | null; config: TestConfig; port_a: PortInfo; port_b: PortInfo;
   metrics: Metrics; metrics_v4?: Metrics; metrics_v6?: Metrics; sessions: SessionResult[] | null;
   probe: { sent: number; received: number; duplicate: number; stale: number; invalid: number; not_probe: number; drops: number; late_periods: number; max_lag_ms: number };
   precheck?: { sent: number; hits: number; samples?: string[] } | null;
-  warnings?: string[] | null; has_arrivals: boolean;
+  warnings?: string[] | null; warnings_msg?: Msg[] | null; has_arrivals: boolean;
 }
 
 export interface Curve {
@@ -71,21 +73,31 @@ export interface Curve {
   points: { ms: number; reached: number; v4: number; v6: number }[];
 }
 
-export interface Validation { ok: boolean; error?: string; routes?: number }
+export interface Validation { ok: boolean; error?: string; error_id?: string; routes?: number }
 
-export class ApiError extends Error {}
+// An entry of a test's event log. Events saved before messages had IDs
+// have only line (the text as written then).
+export interface Ev { at?: string; t0_ns?: number | null; msg?: Msg | null; line: string }
+
+export interface Done { id: string; end_reason: string; detail?: string; detail_msg?: Msg | null }
+
+// ApiError carries the server's message (already in the display language)
+// and its message ID.
+export class ApiError extends Error {
+  constructor(message: string, readonly id?: string) { super(message); }
+}
 
 async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
   const r = await fetch(path, {
     method,
-    headers: body === undefined ? {} : { "Content-Type": "application/json" },
+    headers: { "Accept-Language": currentLang(), ...(body === undefined ? {} : { "Content-Type": "application/json" }) },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   if (r.status === 204) return undefined as T;
   const text = await r.text();
   let data: any = null;
   try { data = text ? JSON.parse(text) : null; } catch { data = null; }
-  if (!r.ok) throw new ApiError((data && data.error) || `HTTP ${r.status}`);
+  if (!r.ok) throw new ApiError((data && data.error) || `HTTP ${r.status}`, data?.error_id);
   return data as T;
 }
 
@@ -107,14 +119,14 @@ export const api = {
   deleteTest: (id: string) => call<void>("DELETE", "/api/tests/" + id),
   curve: (id: string) => call<Curve>("GET", `/api/tests/${id}/curve`),
   unreached: (id: string, limit = 500) => call<{ total: number; prefixes: string[] }>("GET", `/api/tests/${id}/unreached?limit=${limit}`),
-  events: async (id: string) => { const r = await fetch(`/api/tests/${id}/events`); return r.ok ? r.text() : ""; },
+  events: (id: string) => call<Ev[]>("GET", `/api/tests/${id}/events?format=json`),
 };
 
 export type WsMessage =
   | { type: "status"; data: Status }
   | { type: "progress"; data: Progress }
-  | { type: "event"; data: string }
-  | { type: "done"; data: { id: string; end_reason: string; detail?: string } };
+  | { type: "event"; data: Ev }
+  | { type: "done"; data: Done };
 
 // Live connection with automatic reconnect.
 export function connectWS(onMsg: (m: WsMessage) => void, onState: (up: boolean) => void) {

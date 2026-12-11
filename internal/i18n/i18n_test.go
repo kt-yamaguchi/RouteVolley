@@ -188,15 +188,16 @@ func checkCallArgs(t *testing.T, fset *token.FileSet, c *ast.CallExpr, pre map[s
 
 var (
 	tsLitRe  = regexp.MustCompile(`["'` + "`" + `]([a-z]+(?:\.[a-z0-9_]+)+)["'` + "`" + `]`)
-	tsCallRe = regexp.MustCompile(`\bt\(\s*"([a-z0-9_.]+)"\s*(?:,\s*\{([^{}]*)\})?\s*\)`)
-	tsKeyRe  = regexp.MustCompile(`(?:^|,)\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?::|,|$)`)
+	tsCallRe = regexp.MustCompile(`\bth?\(\s*"([a-z0-9_.]+)"\s*(?:,\s*\{([^{}]*)\})?\s*(?:,\s*\{([^{}]*)\})?\s*\)`)
 )
 
-// scanTS checks the message IDs used by the Web UI (web/src/*.ts):
-// t("id", {name: value}) calls and other ID-like string literals.
+// scanTS checks the message IDs used by the Web UI (web/src/*.ts and
+// web/static/index.html): t("id", {name: value}) and th("id", {...}, {...})
+// calls, and other ID-like string literals.
 func scanTS(t *testing.T, pre map[string]bool, cat map[string]string) map[string]bool {
 	used := map[string]bool{}
 	files, _ := filepath.Glob(filepath.Join(root, "web/src/*.ts"))
+	files = append(files, filepath.Join(root, "web/static/index.html"))
 	if len(files) == 0 {
 		t.Fatal("no web/src/*.ts files")
 	}
@@ -220,8 +221,8 @@ func scanTS(t *testing.T, pre map[string]bool, cat map[string]string) map[string
 				continue
 			}
 			var got []string
-			for _, k := range tsKeyRe.FindAllStringSubmatch(m[2], -1) {
-				got = append(got, k[1])
+			for _, obj := range m[2:] { // t(id, args) or th(id, args, html)
+				got = append(got, objectKeys(obj)...)
 			}
 			sort.Strings(got)
 			got = slices.Compact(got)
@@ -231,6 +232,40 @@ func scanTS(t *testing.T, pre map[string]bool, cat map[string]string) map[string
 		}
 	}
 	return used
+}
+
+var tsKeyRe = regexp.MustCompile(`^\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?::|$)`)
+
+// objectKeys returns the keys of the body of a JS object literal
+// ("a: f(x, y), b" gives a, b): it splits at commas outside brackets.
+func objectKeys(body string) []string {
+	var keys []string
+	depth, start := 0, 0
+	for i := 0; i <= len(body); i++ {
+		if i < len(body) {
+			switch body[i] {
+			case '(', '[':
+				depth++
+			case ')', ']':
+				depth--
+			}
+			if body[i] != ',' || depth > 0 {
+				continue
+			}
+		}
+		if m := tsKeyRe.FindStringSubmatch(body[start:i]); m != nil {
+			keys = append(keys, m[1])
+		}
+		start = i + 1
+	}
+	return keys
+}
+
+func TestObjectKeys(t *testing.T) {
+	got := objectKeys(` n, peers: [a, b].join(", "), as: String(x), timeout: f(1, 2) `)
+	if !slices.Equal(got, []string{"n", "peers", "as", "timeout"}) {
+		t.Errorf("%v", got)
+	}
 }
 
 func TestFormat(t *testing.T) {

@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="ja">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -9,16 +9,19 @@
 </head>
 <body>
 <div class="shell">
-  <nav class="side" aria-label="メインメニュー">
+  <nav class="side" aria-label="Main menu" data-i18n-label="ui.nav.menu">
     <div class="brand">
       <svg viewBox="0 0 40 24" aria-hidden="true"><path d="M2 22 C12 22 14 4 38 2" /></svg>
       <span>RouteVolley</span>
     </div>
-    <a href="#/" data-nav="dashboard">ダッシュボード</a>
-    <a href="#/config" data-nav="config">試験設定</a>
-    <a href="#/run" data-nav="run">試験実行</a>
-    <a href="#/results" data-nav="results">結果一覧・比較</a>
+    <a href="#/" data-nav="dashboard" data-i18n="ui.nav.dashboard">Dashboard</a>
+    <a href="#/config" data-nav="config" data-i18n="ui.nav.config">Test settings</a>
+    <a href="#/run" data-nav="run" data-i18n="ui.nav.run">Run test</a>
+    <a href="#/results" data-nav="results" data-i18n="ui.nav.results">Results</a>
     <div class="side-foot">
+      <div class="lang-switch" role="group" aria-label="Display language" data-i18n-label="ui.nav.lang">
+        <button type="button" data-lang="en" lang="en" aria-pressed="true">English</button><button type="button" data-lang="ja" lang="ja" aria-pressed="false">日本語</button>
+      </div>
       <div id="nav-state" class="state-pill"></div>
       <div id="nav-version" class="muted small"></div>
     </div>
