@@ -175,3 +175,23 @@ func TestParseCommunities(t *testing.T) {
 		}
 	}
 }
+
+// TestStreamCounts checks the per-message prefix counts used to report
+// progress while sending.
+func TestStreamCounts(t *testing.T) {
+	tb := mustTable(t, blk("10.0.0.0/24", "0.0.1.0", 30000), blk("2001:db8::/48", "0:0:1::", 30000))
+	gs, _ := GroupsFromTable(tb, 65001, netip.MustParseAddr("192.0.2.1"), netip.MustParseAddr("2001:db8:a::1"))
+	for _, build := range []func([]Group, BuildOptions) (*Stream, error){BuildAnnounce, BuildWithdraw} {
+		st, err := build(gs, BuildOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sum := 0
+		for _, n := range st.Counts {
+			sum += int(n)
+		}
+		if len(st.Counts) != st.Messages || sum != st.Prefixes || sum != 60000 {
+			t.Errorf("counts %d messages %d sum %d prefixes %d", len(st.Counts), st.Messages, sum, st.Prefixes)
+		}
+	}
+}
