@@ -5,7 +5,7 @@
 
 ## 設計書
 
-設計書は claude.ai の Claude Doc（https://claude.ai/artifact/99uj2khaykiPHhMhTmkz9f）にある。初版の環境では Claude Code から読めなかった（Claude Docs のツールがあるセッションなら読める可能性がある）。
+設計書は claude.ai の Claude Doc（https://claude.ai/artifact/99uj2khaykiPHhMhTmkz9f）にある。Claude Code からは読めないことが多い（artifacts のツールでは Claude Doc の本文を返さない）ので、必要ならユーザーに Markdown で貼ってもらう。
 要点:
 - 2ポート構成。ポートA = eBGP＋プローブ受信、ポートB = プローブ送信。プローブは常に B → DUT → A
 - 最大200万経路（IPv4+IPv6）、プローブは全プレフィックスに1秒周期で1回ずつ（周期内に均等に散らす）、UDP 7747、28バイトのペイロード（magic "BGPC"）
@@ -17,26 +17,39 @@
 - 動作OSは Ubuntu 24.04。接続は eBGP のみ（iBGP不要）
 - 仕様に曖昧な点があれば実装前に質問する。設計書と異なる実装にした場合は理由を README「設計書との差分」に記録する
 
-## 現状（2026-12-05 時点）
+## 現状（2026-12-11 時点）
 
-- フェーズ1〜4を実装済み。フェーズ5（実機検証）は未着手。**Linux の実機・検証機はまだ無い**
-- 開発環境: macOS の Mac mini（arm64）。Go 1.27、Node.js 26、Google Chrome あり。Docker・Linux VM は無い。Goモジュール・npm は取得できる
+- フェーズ1〜4を実装済み。フェーズ5（実機検証）は、検証機での機能確認まで済んだ（物理ポートは未接続）
+- 開発環境: macOS（arm64）。Mac mini（Go 1.27、Node.js 26、Google Chrome あり）のほか、Go が入っていない MacBook から作業することもある（その場合のビルド・テストは検証機で行う）。Docker・Linux VM は無い
+- 検証機: 下の「検証機」の節を参照
 - 初版は Go標準ライブラリのみで実装した（当時の環境でモジュール・npmを取得できなかったため）。
   2026-12-05 にユーザーと見直して、次のように決めた（理由は README「設計書との差分」）:
   - 差し替えた: XDPプログラムの読み込み → cilium/ebpf（asm、clang不要）、YAML → go.yaml.in/yaml/v3、WebSocket → coder/websocket、グラフ → Apache ECharts（npm＋esbuild）
   - 残した: AF_XDP 本体（slavc/xdp は機能不足）、結果一覧の meta.json 走査（SQLiteはF-17で件数が増えるときに再検討）、Web画面のフレームワークなし（Reactは画面が増えるときに再検討）
-- **Git の状態**: ライブラリ差し替え（PR #1）と README 更新・ライセンス同梱・英語版 README（PR #2）は main にマージ済み。
-  cilium/ebpf 版のXDPプログラムは Linux 機での XDPFilter テストを通さずにマージしたので、Linux 機が用意できたら最初に確認する
+- **Git の状態**: PR #1（ライブラリ差し替え）、PR #2（README 更新・ライセンス同梱・英語版 README）、PR #3（事前チェックで停止したときの終了メッセージ）は main にマージ済み。マージ済みのブランチは削除済み
 - macOS でも `go vet` / `go test` が通る（probe の Linux 専用部分はビルドタグで分け、他OSでは `probe_other.go` のスタブがエラーを返す。fakedut は Linux 専用）
-- 未確認: IPv6の実試験、`testenv/setup.sh`（FRR）の実行、実機NICでの性能・ゼロコピー・マルチキュー、
-  cilium/ebpf 版のXDPプログラムを実カーネルで動かすこと（`sudo go test ./internal/probe -run XDPFilter`。命令列は初版と同一なのは確認済み）
-- 確認済み: 単体テスト、lo / veth 上での AF_XDP 送受信（初版）、fakedut 相手の IPv4 4万経路の試験一式（初版）、Web画面（ECharts版は macOS＋Chrome で確認）
+- 確認済み（2026-12-11、検証機。詳細は README「開発環境で確認したこと」）: `go vet` / `go test`、cilium/ebpf 版XDPプログラム（`XDPFilter`）、lo での AF_XDP（`Loopback`）、
+  fakedut 相手の IPv4 5万＋IPv6 5万経路の試験と V-05（`-default`）・V-06（`-reject`）、`testenv/setup.sh`（FRR 8.4.4）で V-03（5万＋5万）と取り消し、FRR 相手の10回連続実行（V-07）
+- それ以前に確認済み: lo / veth 上での AF_XDP 送受信（初版）、Web画面（ECharts版は macOS＋Chrome で確認）
+- 未確認: 実機NIC（物理ポート）での性能・ゼロコピー・マルチキュー（`probe-bench`、V-01）、100万＋100万経路（V-02、V-03）、実機ルータ（V-08）、
+  受動接続・Extended Message 非対応・1セッションにまとめる設定、Web画面をブラウザで一通り操作すること（ECharts版を Linux 上の `serve` で）
 
 ## 次にやること（候補）
 
-1. Linux 機が用意できたら: `sudo go test ./internal/probe -run XDPFilter`、実機で `probe-bench`（フェーズ1の完了条件）、`testenv/setup.sh` ＋ FRR での IPv4/IPv6 試験
-2. 見つかった不具合の修正（特に IPv6、マルチキューRSS、ゼロコピー周り）
+1. 検証機の物理ポートを配線したら（A–B直結 か DUT経由 かはユーザーに確認）: `probe-bench` で IPv4/IPv6 200万パケット/秒×60秒（フェーズ1の完了条件、V-01）、
+   ゼロコピー・全キューへの結び付け、100万＋100万経路（V-02、V-03）、実機ルータ（V-08）
+2. 見つかった不具合の修正（特にマルチキューRSS、ゼロコピー周り）
 3. 拡張機能 F-13〜F-17（優先度はユーザーが決める）、Webログイン認証
+
+## 検証機
+
+- SSH の接続名 `bgptester`（ユーザーの `~/.ssh/config` に登録済み）。Ubuntu 24.04.5、カーネル 6.8、Xeon Silver 4110 ×2（32コア、NUMA 2ノード）、メモリ 256GB
+- ポートA = `enp59s0f0`、ポートB = `enp59s0f1`（Intel X550、ixgbe、10GBASE-T、32キュー、NUMA node0 → 偶数コアを使う）。2026-12-11 時点で未配線（リンクダウン）
+- 管理用は `eno1`。**管理用インターフェースにはXDP・設定変更をしない。** Web画面は認証がないので `0.0.0.0` で待ち受けず、
+  `127.0.0.1` のまま Mac から `ssh -N -L 8080:127.0.0.1:8080 bgptester` で見る
+- Go は公式版を `/usr/local/go`（`/etc/profile.d/go.sh` で PATH を追加）。sudo で go test するときは `sudo env PATH=$PATH GOCACHE=$HOME/.cache/go-build GOMODCACHE=$HOME/go/pkg/mod go test ...`
+- コードは Mac のクローンから `rsync -az --delete --exclude bin --exclude web/node_modules ./ bgptester:RouteVolley/` で `~/RouteVolley` に送る（検証機は git clone していない）
+- 試験結果は `/tmp/routevolley-data`（testenv の設定）。FRR は 2026-12-11 にユーザーの指示でパッケージごと削除した。`testenv/setup.sh` を使うときは `apt install frr` から
 
 ## 構成
 
@@ -98,4 +111,6 @@ macOS で Web画面を確認する方法: `go build -o <一時ディレクトリ
 - go.mod は go 1.25（cilium/ebpf v0.22 の要件）。Ubuntu 24.04 の apt の Go は古い
 - Web のビルド: TypeScript 7（ネイティブ版）は型検査のみ（`noEmit`、`moduleResolution: bundler`）、出力は esbuild。`web/dist/app.js` は minify されているので差分は読めない（変更の確認は `web/src` で）
 - `npm ci` で esbuild の postinstall が allowScripts 未承認と警告されるが、プラットフォーム別のバイナリは optionalDependencies で入るのでビルドはできる
+- FRR（8.4.4）相手の試験では、最初の到達がほぼ 500ms か 1000ms ちょうどに揃う（fakedut ではそうならない）。FRR が経路をまとめて FIB に入れるためと思われるが原因は未確認。ツールの不具合と決めつけない
+- `routevolley run` の終了メッセージは終了理由ごとに出し分ける（`endError`、PR #3）。終了コードは全到達で0、それ以外は1
 - WebSocket は `websocket.Accept` の既定で別オリジンを拒否する。リバースプロキシ等でホスト名が変わる構成を足すときは `OriginPatterns` が必要になる
