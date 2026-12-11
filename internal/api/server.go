@@ -58,6 +58,12 @@ func (s *Server) Handler() http.Handler {
 	m.HandleFunc("GET /api/tests/{id}/unreached", s.unreached)
 	m.HandleFunc("GET /api/tests/{id}/events", s.events)
 	m.HandleFunc("GET /api/tests/{id}/export", s.export)
+	m.HandleFunc("GET /api/inject/config", s.getInjectConfig)
+	m.HandleFunc("PUT /api/inject/config", s.putInjectConfig)
+	m.HandleFunc("POST /api/inject/validate", s.validateInject)
+	m.HandleFunc("POST /api/inject/start", s.startInject)
+	m.HandleFunc("POST /api/inject/stop", s.stopInject)
+	m.HandleFunc("GET /api/inject/status", s.injectStatus)
 	m.HandleFunc("GET /api/ws", s.ws)
 	m.HandleFunc("GET /api/i18n/{lang}", s.catalog)
 	m.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
@@ -291,7 +297,7 @@ func (s *Server) startTest(w http.ResponseWriter, r *http.Request) {
 	id, err := s.eng.Start(*c)
 	if err != nil {
 		code := http.StatusBadRequest
-		if errors.Is(err, engine.ErrBusy) {
+		if errors.Is(err, engine.ErrBusy) || errors.Is(err, engine.ErrInjectRunning) {
 			code = http.StatusConflict
 		}
 		writeErr(w, r, code, err)
