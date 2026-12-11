@@ -90,7 +90,7 @@ func isID(s string, pre map[string]bool) bool {
 
 // IDs built at run time from a prefix (state.<state>, end.<reason>, ...)
 // count as used.
-var dynamicPrefixes = []string{"state.", "end.", "cli.end.", "ui.sess."}
+var dynamicPrefixes = []string{"state.", "end.", "cli.end.", "ui.sess.", "cli.inject.method."}
 
 const root = "../.."
 

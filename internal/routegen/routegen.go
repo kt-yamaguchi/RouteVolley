@@ -5,12 +5,9 @@ package routegen
 
 import (
 	"encoding/binary"
-	"fmt"
 	"math/bits"
 	"net/netip"
 	"sort"
-	"strconv"
-	"strings"
 
 	"github.com/kt-yamaguchi/routevolley/internal/i18n"
 )
@@ -24,11 +21,13 @@ const (
 
 // Attrs holds the path attributes advertised for every prefix of a block.
 type Attrs struct {
-	ASPath      []uint32   // empty: the local AS alone
-	Origin      uint8      // OriginIGP / OriginEGP / OriginIncomplete
-	MED         *uint32    // nil: not sent
-	Communities []uint32   // RFC 1997 communities (high16=AS, low16=value)
-	NextHop     netip.Addr // invalid: port A address of the family
+	ASPath      []uint32 // empty: the local AS alone
+	Origin      uint8    // OriginIGP / OriginEGP / OriginIncomplete
+	MED         *uint32  // nil: not sent
+	Communities []uint32 // RFC 1997 communities (high16=AS, low16=value)
+	// LargeCommunities are RFC 8092 large communities.
+	LargeCommunities []LargeCommunity
+	NextHop          netip.Addr // invalid: port A address of the family
 }
 
 // BlockSpec defines one incremental route block (F-02).
@@ -251,23 +250,6 @@ func (t *Table) checkOverlap() error {
 	}
 	return nil
 }
-
-// ParseCommunity parses "AS:VAL" into a 32-bit community.
-func ParseCommunity(s string) (uint32, error) {
-	a, b, ok := strings.Cut(strings.TrimSpace(s), ":")
-	if !ok {
-		return 0, i18n.New("err.routegen.community_format", "value", s)
-	}
-	x, err1 := strconv.ParseUint(a, 10, 16)
-	y, err2 := strconv.ParseUint(b, 10, 16)
-	if err1 != nil || err2 != nil {
-		return 0, i18n.New("err.routegen.community_invalid", "value", s)
-	}
-	return uint32(x)<<16 | uint32(y), nil
-}
-
-// FormatCommunity formats a 32-bit community as "AS:VAL".
-func FormatCommunity(c uint32) string { return fmt.Sprintf("%d:%d", c>>16, c&0xffff) }
 
 // ---- 128-bit helpers ------------------------------------------------------
 

@@ -116,18 +116,7 @@ type TestConfig struct {
 		Gateway4 string `json:"gateway4"` // DUT address on port B side
 		Gateway6 string `json:"gateway6"`
 	} `json:"port_b"`
-	BGP struct {
-		LocalAS         uint32 `json:"local_as"`
-		PeerAS          uint32 `json:"peer_as"`
-		Peer4           string `json:"peer4"` // DUT address on port A side
-		Peer6           string `json:"peer6"`
-		RouterID        string `json:"router_id"`
-		Mode            string `json:"mode"` // active / passive
-		HoldTime        int    `json:"hold_time"`
-		Keepalive       int    `json:"keepalive"`
-		ExtendedMessage string `json:"extended_message"` // auto / on / off
-		Combined        bool   `json:"combined"`         // carry IPv4 and IPv6 in one session
-	} `json:"bgp"`
+	BGP    BGP     `json:"bgp"`
 	Blocks []Block `json:"blocks"`
 	Probe  struct {
 		PeriodMs int    `json:"period_ms"`
@@ -141,6 +130,60 @@ type TestConfig struct {
 		CooldownSec int  `json:"cooldown_sec"`
 	} `json:"test"`
 	Note string `json:"note,omitempty"`
+}
+
+// BGP is the BGP part of the test and route injection configurations.
+type BGP struct {
+	LocalAS         uint32 `json:"local_as"`
+	PeerAS          uint32 `json:"peer_as"`
+	Peer4           string `json:"peer4"` // DUT address on port A side
+	Peer6           string `json:"peer6"`
+	RouterID        string `json:"router_id"`
+	Mode            string `json:"mode"` // active / passive
+	HoldTime        int    `json:"hold_time"`
+	Keepalive       int    `json:"keepalive"`
+	ExtendedMessage string `json:"extended_message"` // auto / on / off
+	Combined        bool   `json:"combined"`         // carry IPv4 and IPv6 in one session
+}
+
+// defaults fills unset BGP values with the design defaults.
+func (b *BGP) defaults() {
+	if b.Mode == "" {
+		b.Mode = "active"
+	}
+	if b.HoldTime == 0 {
+		b.HoldTime = 90
+	}
+	if b.Keepalive == 0 {
+		b.Keepalive = 30
+	}
+	if b.ExtendedMessage == "" {
+		b.ExtendedMessage = "auto"
+	}
+}
+
+// check validates the BGP values common to both configurations.
+func (b *BGP) check() error {
+	if b.LocalAS == 0 || b.PeerAS == 0 {
+		return i18n.New("err.config.as_required")
+	}
+	if b.LocalAS == b.PeerAS {
+		return i18n.New("err.config.ebgp_only")
+	}
+	switch b.Mode {
+	case "active", "passive":
+	default:
+		return i18n.New("err.config.mode")
+	}
+	switch b.ExtendedMessage {
+	case "auto", "on", "off":
+	default:
+		return i18n.New("err.config.extended_message")
+	}
+	if b.HoldTime != 0 && b.HoldTime < 3 {
+		return i18n.New("err.config.hold_time")
+	}
+	return nil
 }
 
 // Block is one route block of the test configuration.
@@ -183,18 +226,7 @@ func (c *TestConfig) Defaults() {
 	if c.Blocks == nil {
 		c.Blocks = []Block{}
 	}
-	if c.BGP.Mode == "" {
-		c.BGP.Mode = "active"
-	}
-	if c.BGP.HoldTime == 0 {
-		c.BGP.HoldTime = 90
-	}
-	if c.BGP.Keepalive == 0 {
-		c.BGP.Keepalive = 30
-	}
-	if c.BGP.ExtendedMessage == "" {
-		c.BGP.ExtendedMessage = "auto"
-	}
+	c.BGP.defaults()
 	if c.Probe.PeriodMs == 0 {
 		c.Probe.PeriodMs = 1000
 	}
@@ -295,24 +327,8 @@ func (c *TestConfig) Resolve() (*Resolved, error) {
 	if !r.RouterID.Is4() {
 		return nil, i18n.New("err.config.router_id_ipv4")
 	}
-	if c.BGP.LocalAS == 0 || c.BGP.PeerAS == 0 {
-		return nil, i18n.New("err.config.as_required")
-	}
-	if c.BGP.LocalAS == c.BGP.PeerAS {
-		return nil, i18n.New("err.config.ebgp_only")
-	}
-	switch c.BGP.Mode {
-	case "active", "passive":
-	default:
-		return nil, i18n.New("err.config.mode")
-	}
-	switch c.BGP.ExtendedMessage {
-	case "auto", "on", "off":
-	default:
-		return nil, i18n.New("err.config.extended_message")
-	}
-	if c.BGP.HoldTime != 0 && c.BGP.HoldTime < 3 {
-		return nil, i18n.New("err.config.hold_time")
+	if err := c.BGP.check(); err != nil {
+		return nil, err
 	}
 	if c.Probe.PeriodMs != 1000 {
 		return nil, i18n.New("err.config.period")

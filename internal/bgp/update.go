@@ -22,6 +22,7 @@ const (
 	attrMPReach     = 14
 	attrMPUnreach   = 15
 	attrAS4Path     = 17
+	attrLargeComm   = 32 // RFC 8092
 
 	segASSequence = 2
 )
@@ -45,6 +46,15 @@ type Stream struct {
 	Buf      []byte
 	Messages int
 	Prefixes int
+	// Counts holds the number of prefixes of each message, in order.
+	Counts []int32
+}
+
+// endMsg finishes the message that starts at start and carries n prefixes.
+func (s *Stream) endMsg(start, n int) {
+	header(s.Buf[start:], MsgUpdate, len(s.Buf)-start)
+	s.Messages++
+	s.Counts = append(s.Counts, int32(n))
 }
 
 func appendAttr(b []byte, flags, typ byte, val []byte) []byte {
@@ -84,7 +94,8 @@ func encodeASPath(path []uint32, four bool) (asPath, as4Path []byte) {
 
 // commonAttrs encodes the attributes that precede the NLRI-carrying part.
 // For IPv6 the caller appends MP_REACH_NLRI; tail holds attributes whose
-// type code is larger than 14 (AS4_PATH) and goes after MP_REACH_NLRI.
+// type code is larger than 14 (AS4_PATH, LARGE_COMMUNITY) and goes after
+// MP_REACH_NLRI, so that attributes stay in type code order.
 func commonAttrs(g Group, opt BuildOptions) (head, tail []byte, err error) {
 	a := g.Attrs
 	if len(a.ASPath) == 0 {
@@ -112,6 +123,15 @@ func commonAttrs(g Group, opt BuildOptions) (head, tail []byte, err error) {
 	}
 	if as4 != nil {
 		tail = appendAttr(tail, flagOptional|flagTransitive, attrAS4Path, as4)
+	}
+	if len(a.LargeCommunities) > 0 {
+		lv := make([]byte, 0, 12*len(a.LargeCommunities))
+		for _, c := range a.LargeCommunities {
+			lv = binary.BigEndian.AppendUint32(lv, c.Global)
+			lv = binary.BigEndian.AppendUint32(lv, c.Local1)
+			lv = binary.BigEndian.AppendUint32(lv, c.Local2)
+		}
+		tail = appendAttr(tail, flagOptional|flagTransitive, attrLargeComm, lv)
 	}
 	return head, tail, nil
 }
@@ -168,7 +188,7 @@ func BuildAnnounce(groups []Group, opt BuildOptions) (*Stream, error) {
 				return nil, i18n.New("err.bgp.attrs_too_large")
 			}
 			for i := 0; i < len(g.Prefixes); {
-				start := len(s.Buf)
+				start, first := len(s.Buf), s.Prefixes
 				s.Buf = append(s.Buf, make([]byte, HeaderLen)...)
 				s.Buf = append(s.Buf, 0, 0, byte((len(head)+len(tail))>>8), byte(len(head)+len(tail)))
 				s.Buf = append(s.Buf, head...)
@@ -180,8 +200,7 @@ func BuildAnnounce(groups []Group, opt BuildOptions) (*Stream, error) {
 					i++
 					s.Prefixes++
 				}
-				header(s.Buf[start:], MsgUpdate, len(s.Buf)-start)
-				s.Messages++
+				s.endMsg(start, s.Prefixes-first)
 			}
 			continue
 		}
@@ -194,7 +213,7 @@ func BuildAnnounce(groups []Group, opt BuildOptions) (*Stream, error) {
 			return nil, i18n.New("err.bgp.attrs_too_large")
 		}
 		for i := 0; i < len(g.Prefixes); {
-			start := len(s.Buf)
+			start, first := len(s.Buf), s.Prefixes
 			s.Buf = append(s.Buf, make([]byte, HeaderLen+4)...)
 			s.Buf = append(s.Buf, head...)
 			mpStart := len(s.Buf)
@@ -211,8 +230,7 @@ func BuildAnnounce(groups []Group, opt BuildOptions) (*Stream, error) {
 			binary.BigEndian.PutUint16(s.Buf[mpStart+2:], uint16(len(s.Buf)-mpStart-4))
 			s.Buf = append(s.Buf, tail...)
 			binary.BigEndian.PutUint16(s.Buf[start+HeaderLen+2:], uint16(len(s.Buf)-start-HeaderLen-4))
-			header(s.Buf[start:], MsgUpdate, len(s.Buf)-start)
-			s.Messages++
+			s.endMsg(start, s.Prefixes-first)
 		}
 	}
 	return s, nil
@@ -229,7 +247,7 @@ func BuildWithdraw(groups []Group, opt BuildOptions) (*Stream, error) {
 		if !g.V6 {
 			room := opt.MaxMsgLen - HeaderLen - 4
 			for i := 0; i < len(g.Prefixes); {
-				start := len(s.Buf)
+				start, first := len(s.Buf), s.Prefixes
 				s.Buf = append(s.Buf, make([]byte, HeaderLen+2)...)
 				used := 0
 				for i < len(g.Prefixes) && used+nlriLen(g.Prefixes[i]) <= room {
@@ -240,14 +258,13 @@ func BuildWithdraw(groups []Group, opt BuildOptions) (*Stream, error) {
 				}
 				binary.BigEndian.PutUint16(s.Buf[start+HeaderLen:], uint16(used))
 				s.Buf = append(s.Buf, 0, 0)
-				header(s.Buf[start:], MsgUpdate, len(s.Buf)-start)
-				s.Messages++
+				s.endMsg(start, s.Prefixes-first)
 			}
 			continue
 		}
 		room := opt.MaxMsgLen - HeaderLen - 4 - 4 - 3
 		for i := 0; i < len(g.Prefixes); {
-			start := len(s.Buf)
+			start, first := len(s.Buf), s.Prefixes
 			s.Buf = append(s.Buf, make([]byte, HeaderLen+4)...)
 			s.Buf = append(s.Buf, flagOptional|flagExtLen, attrMPUnreach, 0, 0, 0, AFIIPv6, SAFIUnicast)
 			used := 0
@@ -259,8 +276,7 @@ func BuildWithdraw(groups []Group, opt BuildOptions) (*Stream, error) {
 			}
 			binary.BigEndian.PutUint16(s.Buf[start+HeaderLen+4+2:], uint16(3+used))
 			binary.BigEndian.PutUint16(s.Buf[start+HeaderLen+2:], uint16(7+used))
-			header(s.Buf[start:], MsgUpdate, len(s.Buf)-start)
-			s.Messages++
+			s.endMsg(start, s.Prefixes-first)
 		}
 	}
 	return s, nil

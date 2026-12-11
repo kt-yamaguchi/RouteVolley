@@ -1,0 +1,120 @@
+package api
+
+import (
+	"errors"
+	"net/http"
+	"strings"
+
+	"github.com/kt-yamaguchi/routevolley/internal/config"
+	"github.com/kt-yamaguchi/routevolley/internal/engine"
+)
+
+// injectValidation reports whether route injection settings can be
+// started, with the address ranges of the routes and the AS_PATH to send.
+type injectValidation struct {
+	OK      bool                 `json:"ok"`
+	Error   string               `json:"error,omitempty"`    // in the language of the request
+	ErrorID string               `json:"error_id,omitempty"` // message ID of Error
+	Config  *config.InjectConfig `json:"config,omitempty"`
+	Routes  int                  `json:"routes,omitempty"`
+	ASPath  string               `json:"as_path,omitempty"`
+	Plans   []engine.FamilyPlan  `json:"plans,omitempty"`
+}
+
+func validateInject(r *http.Request, c *config.InjectConfig) injectValidation {
+	p, err := engine.PlanInject(*c)
+	if err != nil {
+		e := newAPIError(r, err)
+		return injectValidation{Error: e.Error, ErrorID: e.ErrorID, Config: c}
+	}
+	v := injectValidation{OK: true, Config: c, ASPath: config.FormatASPath(p.ASPath), Plans: p.Plans}
+	for _, fp := range p.Plans {
+		v.Routes += fp.Count
+	}
+	return v
+}
+
+func (s *Server) getInjectConfig(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.st.LoadInject())
+}
+
+// putInjectConfig saves the current injection settings (even when they do
+// not validate, as the test settings do) and returns the validation.
+func (s *Server) putInjectConfig(w http.ResponseWriter, r *http.Request) {
+	b, err := readBody(r)
+	if err != nil {
+		writeErr(w, r, http.StatusBadRequest, err)
+		return
+	}
+	c, err := config.ParseInject(b)
+	if err != nil {
+		writeErr(w, r, http.StatusBadRequest, err)
+		return
+	}
+	if err := s.st.SaveInject(c); err != nil {
+		writeErr(w, r, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, validateInject(r, c))
+}
+
+func (s *Server) validateInject(w http.ResponseWriter, r *http.Request) {
+	b, err := readBody(r)
+	if err != nil {
+		writeErr(w, r, http.StatusBadRequest, err)
+		return
+	}
+	c, err := config.ParseInject(b)
+	if err != nil {
+		e := newAPIError(r, err)
+		writeJSON(w, http.StatusOK, injectValidation{Error: e.Error, ErrorID: e.ErrorID})
+		return
+	}
+	writeJSON(w, http.StatusOK, validateInject(r, c))
+}
+
+// startInject starts route injection with the body's settings, or the
+// current settings when the body is empty. Settings given in the body are
+// saved as the current ones once the injection has started.
+func (s *Server) startInject(w http.ResponseWriter, r *http.Request) {
+	b, err := readBody(r)
+	if err != nil {
+		writeErr(w, r, http.StatusBadRequest, err)
+		return
+	}
+	c := s.st.LoadInject()
+	explicit := false
+	switch strings.TrimSpace(string(b)) {
+	case "", "{}", "null":
+	default:
+		if c, err = config.ParseInject(b); err != nil {
+			writeErr(w, r, http.StatusBadRequest, err)
+			return
+		}
+		explicit = true
+	}
+	if err := s.eng.InjectStart(*c); err != nil {
+		code := http.StatusBadRequest
+		if errors.Is(err, engine.ErrTestRunning) || errors.Is(err, engine.ErrInjectBusy) {
+			code = http.StatusConflict
+		}
+		writeErr(w, r, code, err)
+		return
+	}
+	if explicit {
+		_ = s.st.SaveInject(c)
+	}
+	writeJSON(w, http.StatusAccepted, s.eng.InjectStatus())
+}
+
+func (s *Server) stopInject(w http.ResponseWriter, r *http.Request) {
+	if err := s.eng.InjectStop(); err != nil {
+		writeErr(w, r, http.StatusConflict, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, s.eng.InjectStatus())
+}
+
+func (s *Server) injectStatus(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.eng.InjectStatus())
+}

@@ -500,3 +500,21 @@ func (s *Store) LoadCurrent() *config.TestConfig {
 func (s *Store) SaveCurrent(c *config.TestConfig) error {
 	return writeJSON(filepath.Join(s.dir, "current.json"), c)
 }
+
+// LoadInject returns the current route injection settings (or the
+// defaults when none are saved).
+func (s *Store) LoadInject() *config.InjectConfig {
+	b, err := os.ReadFile(filepath.Join(s.dir, "inject.json"))
+	if err == nil {
+		if c, err := config.ParseInject(b); err == nil {
+			return c
+		}
+	}
+	c := config.DefaultInject()
+	return &c
+}
+
+// SaveInject stores the current route injection settings.
+func (s *Store) SaveInject(c *config.InjectConfig) error {
+	return writeJSON(filepath.Join(s.dir, "inject.json"), c)
+}

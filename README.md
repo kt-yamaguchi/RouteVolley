@@ -19,6 +19,7 @@ The method follows the ideas of [RFC 7747](https://www.rfc-editor.org/rfc/rfc774
 - Probes are sent and received with AF_XDP (zero-copy / copy mode); falls back to AF_PACKET where AF_XDP is not available
 - Web UI to configure, start and stop tests, follow progress (every second), view results and compare past results (charts by Apache ECharts)
 - Results can be exported as CSV / JSON
+- Route injection (F-18): advertises up to 2 million routes to the DUT and holds them until you stop, with no traffic and no measurement
 - The Web UI and the command-line tools are available in English (default) and Japanese
 
 > **Status:** Phases 1–4 of the design document are implemented. After the first version, some parts that had been written from scratch
@@ -126,6 +127,73 @@ sudo probe-bench -tx ens1f1 -rx ens1f0 -family 6 -rate 2000000 -duration 60 -tx-
 
 It shows the send and receive rates every second and ends with a verdict: "PASS (no drops, no late transmission)" or "FAIL". Add `-lang ja` for Japanese output.
 
+### 6. Route injection (F-18)
+
+Route injection advertises routes to the DUT over port A's BGP sessions and keeps them there until you press Stop,
+for example to fill the DUT with a table of Internet size or to look at how the DUT handles the routes and their attributes.
+It sends no traffic and measures nothing; no results or logs are saved. Port B, probes and XDP are not used.
+Route injection and convergence tests cannot run at the same time: each refuses to start while the other is running, and says why.
+
+> **Caution:** the injected routes use real Internet addresses (1.0.0.0, 2400:: and so on).
+> Use a setup where they cannot leak from the DUT to the Internet or to other routers.
+
+In the Web UI, open "Route injection" in the side menu. Settings, Start / Stop and the status (updated every second) are on one page:
+the state, each BGP session, routes advertised / configured, time to send all UPDATEs, elapsed time, UPDATEs received from the DUT and the last error.
+"Routes to inject" shows the address range, the share of the address space and the prefix lengths of each family, and the AS_PATH that will be sent, before you start.
+"Save settings" stores the settings as the current injection settings (`<data_dir>/inject.json`; there are no profiles), and "Check" only validates them.
+
+States: Stopped → Waiting for BGP → Advertising → Advertised (holding) → Stopping → Stopped.
+All UPDATEs are built in advance and sent as fast as the DUT accepts them. While holding, the sessions are kept up with KEEPALIVE.
+If the sessions do not come up within 3 minutes, the settings are wrong, or a session goes down, injection stops, the reason is shown and the state returns to Stopped
+(it does not reconnect). When one of two sessions (IPv4 and IPv6) goes down, the stop action is applied to the other one.
+Stopping while advertising cuts the UPDATE stream at a message boundary and then applies the stop action to all configured routes.
+
+| Setting | Default | Notes |
+| --- | --- | --- |
+| Address family | IPv4 and IPv6 | `ipv4` / `ipv6` / `both` |
+| BGP | local AS 65001, DUT AS 65000, active, hold 90 s, keepalive 30 s, Extended Message auto, separate sessions | Same items as the test settings. The router ID is required |
+| Port A | — | IPv4 and IPv6 addresses with prefix length. Used as NEXT_HOP (IPv6 must be a global address). The tool checks that they are configured on port A, but does not set them |
+| Routes (per family) | 100,000 each, increment, start 1.0.0.0 / 2400:: | Up to 2,000,000 in total |
+| Generation | Increment | **Increment:** /24 (IPv4) or /48 (IPv6) prefixes back to back from the start address, which must be on that boundary. **Internet distribution:** prefix lengths in the ratio of the Internet routing table |
+| Min / max prefix length | /16–/24 (IPv4), /29–/48 (IPv6) | Internet distribution only. Allowed: /8–/32, /16–/64 |
+| Community | — | `AS:value` or `no-export` / `no-advertise` / `no-export-subconfed`, up to 32 |
+| Large community | — | `global:local1:local2` (RFC 8092), up to 32 |
+| Additional AS path | — | Up to 254 AS numbers sent after the local AS (which always comes first). 4-octet AS numbers are allowed (AS4_PATH is added when the DUT does not support them). Repeat a number to prepend |
+| When stopping | Withdraw, then close | `withdraw`: withdraw all routes, then Cease. `close`: Cease right away |
+
+ORIGIN is always IGP. All routes carry the same attributes.
+
+Internet distribution: the number of routes per prefix length is apportioned from a table of the Internet routing table
+(`internal/routegen/dist.go`, with its source and date) by the largest remainder method; lengths outside the min/max range are added to the min or max.
+The order of the routes is shuffled with a fixed seed (the same settings always give the same routes), and each prefix is placed in the lowest free aligned block from the start address
+(gaps left by alignment are filled by later, longer prefixes). IPv4 skips 0.0.0.0/8, 127.0.0.0/8 and 224.0.0.0/3; IPv6 routes must stay inside 2000::/3.
+If the routes do not fit, the error says how many fit and how much of the space they need, before anything is sent.
+
+Example settings (`inject.json`, the same format as `GET /api/inject/config`):
+
+```json
+{
+  "family": "both",
+  "port_a": {"ipv4": "192.0.2.1/30", "ipv6": "2001:db8::1/64"},
+  "bgp": {"local_as": 65001, "peer_as": 65000, "peer4": "192.0.2.2", "peer6": "2001:db8::2", "router_id": "192.0.2.1"},
+  "ipv4": {"count": 900000, "method": "internet", "start": "1.0.0.0", "min_len": 16, "max_len": 24},
+  "ipv6": {"count": 200000, "method": "internet", "start": "2400::", "min_len": 29, "max_len": 48},
+  "attrs": {"communities": "65001:100 no-export", "large_communities": "65001:1:2", "as_path": "65010 4200000000"},
+  "stop": "withdraw"
+}
+```
+
+From the command line:
+
+```sh
+sudo routevolley inject -c /etc/routevolley/config.yaml                 # current injection settings saved from the Web UI
+sudo routevolley inject -c /etc/routevolley/config.yaml -f inject.json  # settings file
+```
+
+It prints the address ranges and the AS_PATH, then the events (session up, advertisement done, …). Press Ctrl-C to run the stop action
+(press it again to quit without finishing it). The exit code is 1 if injection stopped because of an error. Add `-lang ja` for Japanese.
+Only the port A interface name is taken from the system configuration (`-c`); the BGP settings and addresses come from the injection settings.
+
 ## Test environments without hardware
 
 There are two environments for checking functions without real hardware. In both, AF_XDP on veth runs in copy mode, so they are **for functional checks only** (up to about 100,000 routes).
@@ -151,6 +219,7 @@ sudo bin/routevolley serve -c testenv/fakedut/config.yaml
 sudo bin/fakedut -default                         # with a default route (pre-check failure, V-05)
 sudo bin/fakedut -reject 1000                     # do not install 1 route in every 1000 (unreached prefixes, V-06)
 sudo bin/fakedut -net-a 203.0.113.0/30            # on hosts where 192.0.2.0/30 is already in use
+sudo bin/fakedut -show-attrs                      # log received path attributes and the number of routes per prefix length (route injection)
 ```
 
 ## Test results
@@ -192,10 +261,16 @@ Everything you can do in the Web UI can also be done through the API. There is n
 | GET | /api/tests/{id}/export?format=csv\|prefix_csv\|json | CSV / JSON export |
 | WS | /api/ws | Push of progress (every second), state changes and events |
 | GET | /api/i18n/{lang} | Message catalog for the Web UI (`en` / `ja`) |
+| GET / PUT | /api/inject/config | Get or save the current route injection settings (PUT also returns the validation result) |
+| POST | /api/inject/validate | Validate route injection settings only. Returns the address range, prefix lengths and AS_PATH of each family |
+| POST | /api/inject/start | Start route injection (current settings if the body is empty). 409 while a test is running |
+| POST | /api/inject/stop | Stop route injection with the stop action of its settings |
+| GET | /api/inject/status | Route injection state, counters and BGP sessions (also pushed on the WebSocket every second as `inject`) |
 
 ```sh
 curl -X PUT  --data @test.json http://tester:8080/api/config
 curl -X POST http://tester:8080/api/tests
+curl -X POST http://tester:8080/api/inject/start      # route injection with the current settings
 curl http://tester:8080/api/tests/20261204-153000-001
 curl -H 'Accept-Language: ja' -X POST http://tester:8080/api/config/validate --data @test.json   # messages in Japanese
 ```
@@ -211,9 +286,9 @@ The `event` messages on the WebSocket carry an object (`at`, `t0_ns`, `msg`, `li
 cmd/routevolley/    main program (Web server + test engine, CLI runs)
 cmd/probe-bench/    performance check tool for phase 1
 internal/bgp/       BGP speaker (written from scratch), UPDATE messages built in advance
-internal/routegen/  route generation, probe addresses, overlap checks
+internal/routegen/  route generation, probe addresses, overlap checks, route injection prefixes (increment, Internet distribution)
 internal/probe/     probe format, AF_XDP / AF_PACKET I/O, XDP program (cilium/ebpf), send pacing, arrival records
-internal/engine/    test sequence (6 states)
+internal/engine/    test sequence (6 states), route injection (its own state machine)
 internal/store/     result storage, metrics and cumulative curves, CSV export
 internal/api/       REST API, WebSocket (coder/websocket)
 internal/config/    system configuration (YAML, go.yaml.in/yaml/v3), test settings
@@ -246,6 +321,7 @@ The table lists the parts that were kept and the other differences.
 | Late sending | Late if a period's probes cannot all be sent within the period | Late if sending ends more than 1% of the period (at least 1 ms) after the end of the period | So that tiny scheduling jitter (around 0.1 ms) is not counted as late |
 | API | Table in chapter 11 | Added: `DELETE /api/tests/{id}`, `POST /api/config/validate`, `GET /api/tests/{id}/unreached`, `/events`, `/api/system` | Needed by the Web UI |
 | Test tools | Test environment with netns + FRR | Also fakedut (a software DUT that does not need FRR) | The FIB installation rate can be controlled, which makes V-04 to V-06 easy to check |
+| Route injection: placing prefixes (internet distribution) | After shuffling, each prefix goes to the next aligned address after the previous one | Each prefix goes to the lowest free aligned block; gaps left by alignment are filled by later prefixes | Placing after the previous prefix wastes the gaps: 1 million IPv4 routes of /16–/24 would use 83% of the usable space instead of 55%, and a minimum of /8 would not fit at all. Agreed with the user |
 
 ## What has been checked in development
 
@@ -282,6 +358,13 @@ Checked for English and Japanese (2026-12-11):
 - On the test machine against fakedut, operated in Chrome through an SSH tunnel: test settings (including a validation error) → run → result details → comparison, in English and in Japanese. `routevolley run -lang ja` and `probe-bench -lang ja`
 - On macOS with sample results: every screen in both languages at widths of 1280 and 820 px, with no horizontal overflow and no untranslated text; switching language keeps the settings being edited and redraws the event log; results saved by earlier versions (Japanese text only) are shown as saved
 
+Checked for route injection (2026-12-11):
+
+- `go vet ./...`, `go test ./...` and `make web`. Unit tests compare AS_PATH (segments of 255, AS4_PATH for 2-octet sessions, extended length), COMMUNITY with well-known values and LARGE_COMMUNITY with known bytes, and check the length distribution, placement, reserved ranges and errors when the routes do not fit
+- Engine tests on loopback (with `-race`): start and stop with both stop actions, one session for both families, a session going down, refusal during a test, the 3-minute timeout, stopping while waiting for BGP
+- On the test machine against fakedut (`-show-attrs`): 100,000 IPv4 routes by increment are announced and all 100,000 withdrawn before Cease; 300,000 IPv4 + 100,000 IPv6 routes by Internet distribution with 4 communities (including no-export / no-advertise / no-export-subconfed), 3 large communities and the AS_PATH `65001 65001 65010 4200000000` arrive with those attributes and the same counts are withdrawn
+- Through `serve`: route injection is refused while a test runs (409), a test is refused while injection runs (409), and the Web UI page in English and Japanese (Chrome through an SSH tunnel)
+
 ## Items to verify on real hardware
 
 ### Phase 1 (AF_XDP performance)
@@ -311,6 +394,14 @@ Checked for English and Japanese (2026-12-11):
 - [ ] No broken layout or untranslated text in either English or Japanese
 - [ ] With results of 2 million routes and a long timeout, the ECharts charts (zoom, tooltips, PNG export) stay smooth
 - [ ] For a test with 2 million routes, the result details and the per-prefix CSV export finish in a practical time
+
+### Route injection (F-18)
+
+- [ ] With FRRouting or a real router, the DUT receives the configured number of routes for each family, also with 1 million IPv4 + 1 million IPv6 routes
+- [ ] With Internet distribution, the DUT's table has the expected number of routes per prefix length (compare with "Routes to inject")
+- [ ] The DUT shows the AS_PATH (including 4-octet AS numbers), COMMUNITY (including well-known values) and LARGE_COMMUNITY as configured
+- [ ] After Stop, the routes are gone from the DUT with both stop actions (withdraw, then close; close right away)
+- [ ] Holding for a long time (hours) keeps the sessions up
 
 ## License
 

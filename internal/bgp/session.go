@@ -177,7 +177,25 @@ func (s *Session) handshake(ctx context.Context) error {
 		deadline = dl
 	}
 	_ = s.conn.SetDeadline(deadline)
-	defer s.conn.SetDeadline(time.Time{})
+	// Abort a pending read or write when ctx is cancelled (a stop while the
+	// peer accepted TCP but does not answer). The mutex keeps the callback
+	// from touching the connection once the handshake has returned.
+	var mu sync.Mutex
+	finished := false
+	stop := context.AfterFunc(ctx, func() {
+		mu.Lock()
+		if !finished {
+			_ = s.conn.SetDeadline(time.Now())
+		}
+		mu.Unlock()
+	})
+	defer func() {
+		stop()
+		mu.Lock()
+		finished = true
+		mu.Unlock()
+		_ = s.conn.SetDeadline(time.Time{})
+	}()
 
 	if _, err := s.conn.Write(EncodeOpen(cfg.LocalAS, hold, cfg.RouterID, cfg.Families, advExt)); err != nil {
 		return i18n.New("err.bgp.open_send", "err", err)
@@ -382,15 +400,31 @@ const WriteChunk = 256 << 10
 // chunks cut at message boundaries so the keepalive timer can interleave.
 // It returns the monotonic time when the last byte was handed to the kernel.
 func (s *Session) WriteStream(st *Stream) (int64, error) {
+	return s.WriteStreamContext(context.Background(), st, nil)
+}
+
+// WriteStreamContext is WriteStream that stops at a chunk boundary (so the
+// stream stays at a message boundary) when ctx is done, returning ctx's
+// error. When sent is not nil, the number of prefixes of the messages
+// written so far is added to it after each chunk.
+func (s *Session) WriteStreamContext(ctx context.Context, st *Stream, sent *atomic.Int64) (int64, error) {
 	buf := st.Buf
+	msg := 0
 	for len(buf) > 0 {
-		n := 0
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+		n, prefixes := 0, int64(0)
 		for n < len(buf) {
 			l := int(binary.BigEndian.Uint16(buf[n+16:]))
 			if n > 0 && n+l > WriteChunk {
 				break
 			}
 			n += l
+			if msg < len(st.Counts) {
+				prefixes += int64(st.Counts[msg])
+			}
+			msg++
 		}
 		s.wmu.Lock()
 		_, err := s.conn.Write(buf[:n])
@@ -400,6 +434,9 @@ func (s *Session) WriteStream(st *Stream) (int64, error) {
 				return 0, e
 			}
 			return 0, i18n.New("err.bgp.update_send", "err", err)
+		}
+		if sent != nil {
+			sent.Add(prefixes)
 		}
 		buf = buf[n:]
 	}

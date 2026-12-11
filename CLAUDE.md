@@ -13,6 +13,7 @@
 - T0 = UPDATE書き込み開始とプローブ送信開始を同時に。結果は10ms刻みの累積曲線、50/90/99/100%到達時間
 - 性能目標: 200万パケット/秒を取りこぼしなく送受信（10GbE、AF_XDPゼロコピー）
 - 開発フェーズ: 1 AF_XDP性能検証 / 2 BGP / 3 試験エンジン / 4 Web画面とAPI / 5 実機検証と拡張機能（F-13〜F-17）
+- 17章: 経路印加（F-18）。ポートAのBGPだけで経路を広報し、停止まで維持する（トラフィック・計測・保存なし、収束試験とは排他）
 - 初版の範囲外: 拡張機能 F-13〜F-17（取り消し収束、フルルート模擬、MRT、広報レート制御、自動繰り返し）、Webログイン認証、PDF出力
 - 動作OSは Ubuntu 24.04。接続は eBGP のみ（iBGP不要）
 - 仕様に曖昧な点があれば実装前に質問する。設計書と異なる実装にした場合は理由を README「設計書との差分」に記録する
@@ -20,6 +21,10 @@
 ## 現状（2026-12-11 時点）
 
 - フェーズ1〜4を実装済み。フェーズ5（実機検証）は、検証機での機能確認まで済んだ（物理ポートは未接続）
+- 経路印加（F-18）を feature/route-injection ブランチで実装済み（2026-12-11、main には未マージ・未push）。開発時の確認は README「開発環境で確認したこと」。
+  ユーザーと決めたこと: インターネット分布の配置は「空いている最も低い境界に置き、隙間を後の経路で埋める」（バディ方式。設計書の「前の次」だと空間が足りない。README の差分表）、
+  広報中の停止はメッセージ境界で打ち切ってから設定した全経路に停止時の動作、2セッションの片方が切れたら残りにも停止時の動作をして停止中へ。
+  IPv4 経路長の分布表は元の仕様の表（APNIC）のままにする（ユーザーが別の表を示したが、2026-12-11 に今のままでよいと決めた）
 - 開発環境: macOS（arm64）。Mac mini（Go 1.27、Node.js 26、Google Chrome あり）と MacBook（2026-12-11 に Homebrew で Go 1.27・Node.js 26 を入れた。Google Chrome あり）。goimports は入っていない。Docker・Linux VM は無い
 - 検証機: 下の「検証機」の節を参照
 - 初版は Go標準ライブラリのみで実装した（当時の環境でモジュール・npmを取得できなかったため）。
@@ -27,8 +32,9 @@
   - 差し替えた: XDPプログラムの読み込み → cilium/ebpf（asm、clang不要）、YAML → go.yaml.in/yaml/v3、WebSocket → coder/websocket、グラフ → Apache ECharts（npm＋esbuild）
   - 残した: AF_XDP 本体（slavc/xdp は機能不足）、結果一覧の meta.json 走査（SQLiteはF-17で件数が増えるときに再検討）、Web画面のフレームワークなし（Reactは画面が増えるときに再検討）
 - **Git の状態**: PR #1（ライブラリ差し替え）、PR #2（README 更新・ライセンス同梱・英語版 README）、PR #3（事前チェックで停止したときの終了メッセージ）、
-  PR #4（検証機での確認結果）、PR #5（英語・日本語の2言語対応）は main にマージ済み。マージ済みのブランチは削除済み。
-  検証機の `~/RouteVolley` は PR #5 マージ後の main（8e277d8）でビルド済み（2026-12-11）
+  PR #4（検証機での確認結果）、PR #5（英語・日本語の2言語対応）、PR #7（CLAUDE.md）は main にマージ済み。マージ済みのブランチは削除済み。
+  経路印加は feature/route-injection（ローカルのみ。main へのマージと push はユーザーの確認を取ってから）。
+  検証機の `~/RouteVolley` は feature/route-injection のコードでビルド済み（2026-12-11。main ではない）
 - macOS でも `go vet` / `go test` が通る（probe の Linux 専用部分はビルドタグで分け、他OSでは `probe_other.go` のスタブがエラーを返す。fakedut は Linux 専用）
 - 確認済み（2026-12-11、検証機。詳細は README「開発環境で確認したこと」）: `go vet` / `go test`、cilium/ebpf 版XDPプログラム（`XDPFilter`）、lo での AF_XDP（`Loopback`）、
   fakedut 相手の IPv4 5万＋IPv6 5万経路の試験と V-05（`-default`）・V-06（`-reject`）、`testenv/setup.sh`（FRR 8.4.4）で V-03（5万＋5万）と取り消し、FRR 相手の10回連続実行（V-07）
@@ -38,6 +44,7 @@
 
 ## 次にやること（候補）
 
+0. 経路印加: ユーザーの確認後に feature/route-injection を push・PR。実機（FRR・実ルータ）での確認は README のチェックリスト
 1. 検証機の物理ポートを配線したら（A–B直結 か DUT経由 かはユーザーに確認）: `probe-bench` で IPv4/IPv6 200万パケット/秒×60秒（フェーズ1の完了条件、V-01）、
    ゼロコピー・全キューへの結び付け、100万＋100万経路（V-02、V-03）、実機ルータ（V-08）
 2. 見つかった不具合の修正（特にマルチキューRSS、ゼロコピー周り）
@@ -56,20 +63,21 @@
 ## 構成
 
 ```
-cmd/routevolley/    serve（Web＋エンジン）/ run（CLI試験）/ version
+cmd/routevolley/    serve（Web＋エンジン）/ run（CLI試験）/ inject（CLI経路印加）/ version
 cmd/probe-bench/    フェーズ1の性能検証ツール
-internal/bgp/       BGPスピーカー。msg.go（OPEN等）、update.go（UPDATE事前組み立て）、session.go（FSM、keepalive、WriteStream）
-internal/routegen/  経路ブロック → プレフィックス表（ID = 添字）、プローブアドレス、重なり検証
+internal/bgp/       BGPスピーカー。msg.go（OPEN等）、update.go（UPDATE事前組み立て、COMMUNITY・LARGE_COMMUNITY・AS4_PATH）、session.go（FSM、keepalive、WriteStream / 中断できる WriteStreamContext）
+internal/routegen/  経路ブロック → プレフィックス表（ID = 添字）、プローブアドレス、重なり検証。
+                    inject.go（経路印加の増分・インターネット分布、バディ方式の配置）、dist.go（経路長の分布表、出典つき）、community.go
 internal/probe/     packet.go（フレームテンプレート、チェックサム差分更新）、table.go（到達記録 Arrivals）、
                     engine.go（Sender の送信ペース制御、Receiver）、afxdp.go / ebpf.go（AF_XDP と cilium/ebpf のXDPプログラム）、
                     afpacket.go（フォールバック）、neigh.go（ARP/ND解決）、driver.go（TxQueue/RxQueue の抽象化）
-internal/engine/    engine.go（状態・進捗配信・購読）、run.go（6状態の試験シーケンス）
+internal/engine/    engine.go（状態・進捗配信・購読）、run.go（6状態の試験シーケンス）、inject.go（経路印加の状態機械。試験とは e.mu で排他）
 internal/store/     結果ディレクトリ、Analyze（指標・累積曲線）、CSV出力、プロファイル
 internal/api/       REST（Go 1.22 の ServeMux パターン）、WebSocket は coder/websocket（別オリジンは拒否）
-internal/config/    システム設定（go.yaml.in/yaml/v3、未知のキーはエラー）、試験設定と検証（Resolve）
+internal/config/    システム設定（go.yaml.in/yaml/v3、未知のキーはエラー）、試験設定と検証（Resolve）、inject.go（経路印加設定）
 internal/i18n/      メッセージカタログ（locales/en.json・ja.json、go:embed）、Message（ID＋引数）、i18n.New のエラー、Accept-Language・-lang の解釈
 web/                src（TypeScript、フレームワークなし、グラフは ECharts）、static（index.html, style.css）、dist（esbuild で1ファイルにまとめたもの、コミット対象、go:embed）
-testenv/            setup.sh（netns＋FRR）、fakedut（FRR不要のソフトウェアDUT、veth と netns を自作）
+testenv/            setup.sh（netns＋FRR）、fakedut（FRR不要のソフトウェアDUT、veth と netns を自作。-show-attrs で受信した属性を表示）
 ```
 
 ## コマンド
@@ -126,3 +134,6 @@ macOS で Web画面を確認する方法: `go build -o <一時ディレクトリ
 - 多言語対応より前の結果（meta.json・events.log が日本語のテキストのみで `*_msg` や events.jsonl が無い）は、画面ではそのまま表示する。`*_msg` が無いときにテキストへ戻る処理を消さない
 - WebSocket の `event` は文字列ではなくオブジェクト（`engine.Event`: `at`、`t0_ns`、`msg`、`line`）。CLI の表示は `Event.Text(lang)`
 - WebSocket は `websocket.Accept` の既定で別オリジンを拒否する。リバースプロキシ等でホスト名が変わる構成を足すときは `OriginPatterns` が必要になる
+- i18n のテストは、既知の接頭辞（`state.`、`err.`、`ui.` など）で始まる `a.b` 形の文字列リテラルをメッセージIDとみなす。新しい接頭辞（例: `inject.`）を作ると `inject.json` のようなファイル名までIDと誤認されるので、既存の接頭辞の下に置く（経路印加は `state.inject.*`、`ui.inj.*`、`cli.inject.*`）
+- BGPのハンドシェイク（OPEN待ち）は context.AfterFunc で接続の期限を切って中断する。これが無いと、TCPは受け付けるが OPEN を返さない相手で停止が最長60秒待たされる
+- macOS では一般ユーザーが179番ポートで待ち受けできない。経路印加の running 状態を画面で確かめるには検証機（fakedut）を使う。エンジンのテストは `injectHooks` で相手のポートを差し替えている
