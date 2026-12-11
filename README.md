@@ -86,6 +86,7 @@ cpu:
 - There must be **no default route or aggregate route** that covers the test prefixes. If there is one, the pre-check detects it and the test does not start
 - Routes learned from the eBGP peer on the port A side must go into the FIB as they are (not dropped by filters or maximum-prefix)
 - The DUT must accept probes on the port B side interface and route them
+- **No address of the DUT itself** (interface or loopback addresses) may fall inside the test prefixes. Probes to such an address end at the DUT and never come back to port A, so that prefix stays unreached. The pre-check cannot detect this, because those probes do not come back before the routes are advertised either
 
 ### 3. Test from the Web UI
 
@@ -366,20 +367,38 @@ Checked for route injection (2026-12-11):
 - On the test machine against fakedut (`-show-attrs`): 100,000 IPv4 routes by increment are announced and all 100,000 withdrawn before Cease; 300,000 IPv4 + 100,000 IPv6 routes by Internet distribution with 4 communities (including no-export / no-advertise / no-export-subconfed), 3 large communities and the AS_PATH `65001 65001 65010 4200000000` arrive with those attributes and the same counts are withdrawn
 - Through `serve`: route injection is refused while a test runs (409), a test is refused while injection runs (409), and the Web UI page in English and Japanese (Chrome through an SSH tunnel)
 
+Checked with a real DUT (2026-12-11): the test machine above, connected to a router (eBGP, DUT AS65000, tester AS65002) through both ports at **1 Gbit/s** (only 1 Gbit/s is available in this setup, so the largest test is 1 million routes).
+The addresses are the examples of the design document.
+
+- AF_XDP runs in `zerocopy/native` mode on both ports, with sockets on all 32 receive queues of port A
+- Zero-copy transmit with ixgbe needed a fix (XDP program on port B, frames for receiving on the TX sockets, waiting for the link after attaching; see "XDP on port B" in the differences table). Before the fix, the pre-check never finished
+- Tests run to the end with IPv4 + IPv6 at each scale; no receive drops in any of them (probe period 1 s, `tx_cores` 2 cores, `rx_cores` 4 cores):
+
+| Routes (IPv4 + IPv6) | First | 50% | 90% | 99% | UPDATEs written (IPv4 / IPv6) |
+| --- | --- | --- | --- | --- | --- |
+| 10,000 + 10,000 | 0.52 s | 1.28 s | 2.01 s | 2.11 s | 0.3 ms / 0.2 ms |
+| 100,000 + 100,000 (copy mode) | 2.01 s | 6.45 s | 9.84 s | 10.98 s | 0.5 ms / 313 ms |
+| 500,000 + 500,000 (1 million) | 3.04 s | 25.5 s | 42.9 s | 48.0 s | 5.9 s / 6.1 s |
+
+- With 1 million routes, zero-copy sends exactly 1 million probes/s with no late periods. In copy mode it reached only about 750,000/s (89 late periods, at most 476 ms late)
+- Writing the UPDATEs for 1 million routes took about 6 seconds, limited by the DUT's TCP receive window (the exception allowed in V-02)
+- One prefix was never reached in every test. The DUT itself used an address in it (see "Prepare the DUT"), not a problem of the tool
+- The same tests run from the Web UI (checked by the user)
+
 ## Items to verify on real hardware
 
 ### Phase 1 (AF_XDP performance)
 
 - [x] `sudo go test ./internal/probe -run XDPFilter -v` passes (runs the XDP program in the kernel to check that only probes are redirected to AF_XDP; checked on the test machine on 2026-12-11)
 - [ ] `probe-bench` sends and receives 2 million packets/s for 60 seconds without loss, for both IPv4 and IPv6 (V-01)
-- [ ] The receive and send modes shown are `zerocopy/native` (if not, check the NIC driver and `xdp_mode`)
-- [ ] With a suitable combination of `-tx-cores` / `-rx-cores` and the number of workers, there are no late TX periods
-- [ ] AF_XDP sockets are bound to all receive queues of the NIC (shown as "queues n/m" in the result)
+- [x] The receive and send modes shown are `zerocopy/native` (if not, check the NIC driver and `xdp_mode`) (Intel X550 / ixgbe)
+- [x] With a suitable combination of `-tx-cores` / `-rx-cores` and the number of workers, there are no late TX periods (checked with `routevolley run` at 1 million probes/s and 2 TX cores; not yet at 2 million/s)
+- [x] AF_XDP sockets are bound to all receive queues of the NIC (shown as "queues n/m" in the result) (32/32)
 
 ### Phase 2 (BGP)
 
 - [ ] With FRRouting (`testenv/setup.sh`), advertise 1 million IPv4 + 1 million IPv6 routes and check that FRR learns the same number (V-03), and that it goes back to 0 after withdrawal (checked with 50,000 IPv4 + 50,000 IPv6)
-- [x] **IPv6 route advertisement and tests** (MP_REACH/MP_UNREACH checked with FRR and fakedut in the test environments; not yet with a real router)
+- [x] **IPv6 route advertisement and tests** (MP_REACH/MP_UNREACH checked with FRR and fakedut in the test environments, and with a real router up to 500,000 IPv6 routes)
 - [ ] Writing UPDATEs for 2 million routes completes within 1 second (V-02; unless limited by the DUT's receive window)
 - [ ] Passive connection (DUT connects to the tester), a DUT without Extended Message support, IPv4 and IPv6 in a single session
 
@@ -391,7 +410,7 @@ Checked for route injection (2026-12-11):
 
 ### Phase 4 (Web UI)
 
-- [x] Everything from settings to comparing results can be done in the browser alone (checked with fakedut on the test machine)
+- [x] Everything from settings to comparing results can be done in the browser alone (checked with fakedut on the test machine, and by the user with a real DUT)
 - [ ] No broken layout or untranslated text in either English or Japanese
 - [ ] With results of 2 million routes and a long timeout, the ECharts charts (zoom, tooltips, PNG export) stay smooth
 - [ ] For a test with 2 million routes, the result details and the per-prefix CSV export finish in a practical time
