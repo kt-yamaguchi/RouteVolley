@@ -4,6 +4,7 @@
 //	routevolley run   [-c config.yaml] [-t test.json | -profile NAME]
 //	routevolley inject [-c config.yaml] [-f inject.json]
 //	routevolley user add|passwd|list|disable|enable [-c config.yaml] ...
+//	routevolley port show|set [-c config.yaml] ...
 //	routevolley version
 //
 // Every command takes -lang en|ja for the language of its output (English
@@ -68,6 +69,8 @@ func main() {
 		err = inject(os.Args[2:])
 	case "user":
 		err = userCmd(os.Args[2:])
+	case "port":
+		err = portCmd(os.Args[2:])
 	case "version", "-v", "--version":
 		fmt.Println("RouteVolley", version)
 	case "-h", "--help", "help":
@@ -103,11 +106,15 @@ func serve(args []string) error {
 	if err != nil {
 		return err
 	}
+	ports, err := startPorts(sys, st, eng, logPrint)
+	if err != nil {
+		return err
+	}
 	al, err := audit.Open(sys.DataDir, time.Duration(sys.Auth.AuditRetentionDays)*24*time.Hour)
 	if err != nil {
 		return err
 	}
-	opt := api.Options{Audit: al, IdleMinutes: sys.Auth.SessionIdleMinutes}
+	opt := api.Options{Audit: al, IdleMinutes: sys.Auth.SessionIdleMinutes, Ports: ports}
 	if !sys.Auth.Disabled {
 		u, err := auth.OpenUsers(sys.DataDir)
 		if err != nil {
@@ -174,8 +181,11 @@ func run(args []string) error {
 	profile := fs.String("profile", "", tr("cli.flag.profile"))
 	fs.String("lang", "en", tr("cli.flag.lang"))
 	fs.Parse(args)
-	_, st, eng, err := load(*cfgPath)
+	sys, st, eng, err := load(*cfgPath)
 	if err != nil {
+		return err
+	}
+	if _, err := startPorts(sys, st, eng, stdoutPrint); err != nil {
 		return err
 	}
 	var tc *config.TestConfig
@@ -297,12 +307,18 @@ func pruneAudit(al *audit.Log) {
 // writeCLIAudit records an operation of `routevolley run` (test start and
 // abort) in the operation log, with the OS user as the user.
 func writeCLIAudit(st *store.Store, op, target string, err error) {
+	writeCLIAuditDetail(st, op, target, nil, err)
+}
+
+// writeCLIAuditDetail records an operation with what it changed (replaced
+// by the reason when it failed).
+func writeCLIAuditDetail(st *store.Store, op, target string, detail *i18n.Message, err error) {
 	al, aerr := audit.Open(st.Dir(), 0) // the retention matters only to Prune (serve)
 	if aerr != nil {
 		log.Print(tr("cli.audit_failed", "err", aerr))
 		return
 	}
-	r := audit.Record{User: osUser(), Via: store.ViaCLI, Op: op, Target: target, OK: err == nil}
+	r := audit.Record{User: osUser(), Via: store.ViaCLI, Op: op, Target: target, OK: err == nil, Detail: detail}
 	if err != nil {
 		m := i18n.Of(err)
 		r.Detail = &m

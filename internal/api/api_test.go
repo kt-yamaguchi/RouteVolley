@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +16,7 @@ import (
 	"github.com/kt-yamaguchi/routevolley/internal/config"
 	"github.com/kt-yamaguchi/routevolley/internal/engine"
 	"github.com/kt-yamaguchi/routevolley/internal/i18n"
+	"github.com/kt-yamaguchi/routevolley/internal/netcfg"
 	"github.com/kt-yamaguchi/routevolley/internal/store"
 )
 
@@ -34,6 +38,80 @@ func serverStore(t *testing.T) (*httptest.Server, *store.Store) {
 	t.Cleanup(srv.Close)
 	t.Cleanup(func() { eng.Wait() }) // a started test writes its result before the directory is removed
 	return srv, st
+}
+
+// testPorts is ports.json with the addresses of the address plan example.
+const testPorts = `{"a":{"vlan":0,"ipv4":"192.0.2.1/30","ipv6":"2001:db8:a::1/64"},
+	"b":{"vlan":0,"ipv4":"198.51.100.1/30","ipv6":"2001:db8:b::1/64"},"created_vlans":[]}`
+
+// writePorts writes ports.json directly (the test interfaces do not exist,
+// so the settings cannot be applied through the API on Linux).
+func writePorts(t *testing.T, st *store.Store, body string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(st.Dir(), netcfg.FileName), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPortsAPI(t *testing.T) {
+	srv, st := serverStore(t)
+	u := srv.URL + "/api/ports"
+	var ps netcfg.Status
+	if do(t, "GET", u, "", "", &ps) != 200 || len(ps.Ports) != 2 || ps.Ports[0].Ifname != "rvtestA" || ps.Ports[1].Port != "b" {
+		t.Fatalf("status %+v", ps)
+	}
+	// only "a" and "b"; no interface names
+	var ae apiError
+	for _, p := range []string{"c", "rvtestA", "eno1"} {
+		if do(t, "PUT", u+"/"+p, `{"vlan":0}`, "", &ae) != 404 || ae.ErrorID != "err.ports.port" {
+			t.Errorf("PUT %s: %+v", p, ae)
+		}
+	}
+	if do(t, "PUT", u+"/a", `{"ifname":"eno1"}`, "", &ae) != 400 || ae.ErrorID != "err.ports.json" {
+		t.Errorf("unknown key: %+v", ae)
+	}
+	if do(t, "PUT", u+"/a", `{"vlan":5000}`, "ja", &ae) != 400 || ae.ErrorID != "err.ports.vlan_range" || !strings.Contains(ae.Error, "VLAN ID は") {
+		t.Errorf("VLAN range: %+v", ae)
+	}
+	if do(t, "PUT", u+"/a", `{"ipv4":"127.0.0.1/8"}`, "", &ae) != 400 || ae.ErrorID != "err.ports.addr_kind" {
+		t.Errorf("loopback: %+v", ae)
+	}
+	if runtime.GOOS != "linux" {
+		// stored only (nothing can be applied on this system)
+		writePorts(t, st, testPorts)
+		if do(t, "PUT", u+"/b", `{"ipv4":"192.0.2.2/30"}`, "", &ae) != 400 || ae.ErrorID != "err.ports.overlap_ab" {
+			t.Errorf("overlap: %+v", ae)
+		}
+		var rep portsReply
+		if do(t, "PUT", u+"/b", `{"vlan":20,"ipv4":"198.51.100.5/30"}`, "", &rep) != 200 || rep.Status.Supported ||
+			rep.Status.Ports[1].Settings != (netcfg.PortSettings{VLAN: 20, IPv4: "198.51.100.5/30"}) {
+			t.Fatalf("set: %+v", rep)
+		}
+	}
+	if portErrStatus(netcfg.ErrBusy) != 409 || portErrStatus(i18n.New("err.ports.apply", "port", "A", "err", "x")) != 500 {
+		t.Error("error status")
+	}
+}
+
+// The test settings are validated with the addresses of the port settings.
+func TestValidateWithPorts(t *testing.T) {
+	srv, st := serverStore(t)
+	var v validationResult
+	c := config.DefaultTest()
+	b, _ := json.Marshal(c)
+	if do(t, "POST", srv.URL+"/api/config/validate", string(b), "", &v); v.OK || v.ErrorID != "err.config.need_port" {
+		t.Fatalf("no port settings: %+v", v)
+	}
+	writePorts(t, st, testPorts)
+	c.BGP.Peer4 = "192.0.2.6"
+	b, _ = json.Marshal(c)
+	if do(t, "POST", srv.URL+"/api/config/validate", string(b), "", &v); !v.OK || len(v.Warnings) != 1 || v.Warnings[0].ID != "warn.config.peer_subnet" {
+		t.Fatalf("peer warning: %+v", v)
+	}
+	// port addresses of older versions are accepted and dropped
+	if do(t, "POST", srv.URL+"/api/config/validate", `{"port_a":{"ipv4":"10.0.0.1/24","ipv6":""}}`, "", &v); v.Config == nil || v.Config.PortA.IPv4 != "" {
+		t.Fatalf("legacy: %+v", v)
+	}
 }
 
 func TestAPIBasics(t *testing.T) {

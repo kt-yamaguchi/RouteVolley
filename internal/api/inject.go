@@ -7,6 +7,7 @@ import (
 
 	"github.com/kt-yamaguchi/routevolley/internal/config"
 	"github.com/kt-yamaguchi/routevolley/internal/engine"
+	"github.com/kt-yamaguchi/routevolley/internal/i18n"
 )
 
 // injectValidation reports whether route injection settings can be
@@ -19,15 +20,21 @@ type injectValidation struct {
 	Routes  int                  `json:"routes,omitempty"`
 	ASPath  string               `json:"as_path,omitempty"`
 	Plans   []engine.FamilyPlan  `json:"plans,omitempty"`
+	// Warnings are problems that do not prevent starting.
+	Warnings []i18n.Message `json:"warnings,omitempty"`
 }
 
-func validateInject(r *http.Request, c *config.InjectConfig) injectValidation {
-	p, err := engine.PlanInject(*c)
+func (s *Server) checkInject(r *http.Request, c *config.InjectConfig) injectValidation {
+	addrs, err := s.eng.PortAddrs()
+	var p *engine.InjectPlan
+	if err == nil {
+		p, err = engine.PlanInject(*c, addrs)
+	}
 	if err != nil {
 		e := newAPIError(r, err)
 		return injectValidation{Error: e.Error, ErrorID: e.ErrorID, Config: c}
 	}
-	v := injectValidation{OK: true, Config: c, ASPath: config.FormatASPath(p.ASPath), Plans: p.Plans}
+	v := injectValidation{OK: true, Config: c, ASPath: config.FormatASPath(p.ASPath), Plans: p.Plans, Warnings: p.Resolved.Warnings}
 	for _, fp := range p.Plans {
 		v.Routes += fp.Count
 	}
@@ -55,7 +62,7 @@ func (s *Server) putInjectConfig(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, r, http.StatusInternalServerError, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, validateInject(r, c))
+	writeJSON(w, http.StatusOK, s.checkInject(r, c))
 }
 
 func (s *Server) validateInject(w http.ResponseWriter, r *http.Request) {
@@ -70,7 +77,7 @@ func (s *Server) validateInject(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, injectValidation{Error: e.Error, ErrorID: e.ErrorID})
 		return
 	}
-	writeJSON(w, http.StatusOK, validateInject(r, c))
+	writeJSON(w, http.StatusOK, s.checkInject(r, c))
 }
 
 // startInject starts route injection with the body's settings, or the
@@ -96,9 +103,11 @@ func (s *Server) startInject(w http.ResponseWriter, r *http.Request) {
 	// Route injection is shown with who started it, but is not written to
 	// the operation log (design ch.18).
 	if err := s.eng.InjectStart(*c, from(r).actor()); err != nil {
-		code := http.StatusBadRequest
+		var code int
 		if errors.Is(err, engine.ErrTestRunning) || errors.Is(err, engine.ErrInjectBusy) {
 			code = http.StatusConflict
+		} else {
+			code = portErrStatus(err) // 409 when the ports are held, 500 when applying failed
 		}
 		writeErr(w, r, code, err)
 		return

@@ -43,10 +43,9 @@ type InjectRoutes struct {
 // kept as the "current injection settings" in the data directory.
 type InjectConfig struct {
 	Family string `json:"family"` // ipv4 / ipv6 / both
-	PortA  struct {
-		IPv4 string `json:"ipv4"` // e.g. 192.0.2.1/30, used as NEXT_HOP
-		IPv6 string `json:"ipv6"`
-	} `json:"port_a"`
+	// PortA holds port addresses of older versions (see LegacyAddrs). The
+	// NEXT_HOP is the port A address of the port settings.
+	PortA LegacyAddrs  `json:"port_a,omitzero"`
 	BGP   BGP          `json:"bgp"`
 	IPv4  InjectRoutes `json:"ipv4"`
 	IPv6  InjectRoutes `json:"ipv6"`
@@ -95,19 +94,23 @@ func ParseInject(b []byte) (*InjectConfig, error) {
 	if err := dec.Decode(&c); err != nil {
 		return nil, i18n.New("err.inject.json", "err", err)
 	}
+	c.PortA = LegacyAddrs{}
 	c.Defaults()
 	return &c, nil
 }
 
 // InjectResolved holds the parsed, validated values of an InjectConfig.
 type InjectResolved struct {
-	A4, A6       netip.Prefix
+	A4, A6       netip.Prefix // port A addresses (port settings)
 	Peer4, Peer6 netip.Addr
 	RouterID     netip.Addr
 	V4, V6       *routegen.FamilySpec // nil: family not injected
 	// Attrs are the path attributes of every route; ASPath starts with the
 	// local AS. NextHop is left unset (the port A address of the family).
 	Attrs routegen.Attrs
+	// Warnings are problems that do not prevent starting (a BGP peer outside
+	// the subnet of port A).
+	Warnings []i18n.Message
 }
 
 // ParseASPath parses the additional AS numbers (space or comma separated).
@@ -126,10 +129,11 @@ func ParseASPath(s string) ([]uint32, error) {
 	return out, nil
 }
 
-// Resolve validates the configuration and returns parsed values.
-// Route generation (and its address space check) is left to the caller.
-func (c *InjectConfig) Resolve() (*InjectResolved, error) {
-	r := &InjectResolved{}
+// Resolve validates the configuration with the port A addresses of the port
+// settings and returns parsed values. Route generation (and its address
+// space check) is left to the caller.
+func (c *InjectConfig) Resolve(ports PortAddrs) (*InjectResolved, error) {
+	r := &InjectResolved{A4: ports.A4, A6: ports.A6}
 	var v4, v6 bool
 	switch c.Family {
 	case FamilyIPv4:
@@ -142,12 +146,6 @@ func (c *InjectConfig) Resolve() (*InjectResolved, error) {
 		return nil, i18n.New("err.inject.family", "value", c.Family)
 	}
 	var err error
-	if r.A4, err = optPrefix(c.PortA.IPv4, "field.port_a_ipv4"); err != nil {
-		return nil, err
-	}
-	if r.A6, err = optPrefix(c.PortA.IPv6, "field.port_a_ipv6"); err != nil {
-		return nil, err
-	}
 	if r.Peer4, err = optAddr(c.BGP.Peer4, "field.peer4"); err != nil {
 		return nil, err
 	}
@@ -166,6 +164,16 @@ func (c *InjectConfig) Resolve() (*InjectResolved, error) {
 	if err := c.BGP.check(); err != nil {
 		return nil, err
 	}
+	if v4 {
+		if err := needPort(r.A4, false, "A"); err != nil {
+			return nil, err
+		}
+	}
+	if v6 {
+		if err := needPort(r.A6, true, "A"); err != nil {
+			return nil, err
+		}
+	}
 	type need struct {
 		ok     bool
 		family string
@@ -173,13 +181,11 @@ func (c *InjectConfig) Resolve() (*InjectResolved, error) {
 	}
 	var checks []need
 	if v4 {
-		checks = append(checks, need{r.A4.IsValid() && r.A4.Addr().Is4(), "IPv4", "field.port_a_ipv4"})
 		if !c.BGP.Combined || !r.Peer6.IsValid() {
 			checks = append(checks, need{r.Peer4.Is4(), "IPv4", "field.peer4"})
 		}
 	}
 	if v6 {
-		checks = append(checks, need{r.A6.IsValid() && r.A6.Addr().Is6() && !r.A6.Addr().IsLinkLocalUnicast(), "IPv6", "field.port_a_ipv6_global"})
 		if !c.BGP.Combined || !r.Peer4.IsValid() {
 			checks = append(checks, need{r.Peer6.Is6(), "IPv6", "field.peer6"})
 		}
@@ -256,6 +262,7 @@ func (c *InjectConfig) Resolve() (*InjectResolved, error) {
 	default:
 		return nil, i18n.New("err.inject.stop", "value", c.Stop)
 	}
+	r.Warnings = peerWarnings(r.Peer4, r.Peer6, r.A4, r.A6)
 	return r, nil
 }
 

@@ -12,7 +12,6 @@ import (
 
 func validInject() InjectConfig {
 	c := DefaultInject()
-	c.PortA.IPv4, c.PortA.IPv6 = "192.0.2.1/30", "2001:db8:a::1/64"
 	c.BGP.Peer4, c.BGP.Peer6, c.BGP.RouterID = "192.0.2.2", "2001:db8:a::2", "192.0.2.1"
 	return c
 }
@@ -33,7 +32,7 @@ func TestInjectDefaults(t *testing.T) {
 		t.Error("unknown key accepted")
 	}
 	// The router ID is required (no default).
-	if _, err := c.Resolve(); err == nil {
+	if _, err := c.Resolve(testPorts); err == nil {
 		t.Error("defaults resolved without addresses")
 	}
 }
@@ -43,7 +42,7 @@ func TestInjectResolve(t *testing.T) {
 	c.Attrs.ASPath = "65001 65001 4200000000"
 	c.Attrs.Communities = "65001:100, no-export no-advertise"
 	c.Attrs.LargeCommunities = "65001:1:2 4200000000:0:4294967295"
-	r, err := c.Resolve()
+	r, err := c.Resolve(testPorts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,8 +59,8 @@ func TestInjectResolve(t *testing.T) {
 		t.Errorf("%+v", r)
 	}
 	c.Family = FamilyIPv4
-	c.PortA.IPv6, c.BGP.Peer6 = "", ""
-	if r, err = c.Resolve(); err != nil || r.V6 != nil {
+	c.BGP.Peer6 = ""
+	if r, err = c.Resolve(PortAddrs{A4: testPorts.A4}); err != nil || r.V6 != nil {
 		t.Errorf("ipv4 only: %v", err)
 	}
 }
@@ -76,8 +75,6 @@ func TestInjectResolveErrors(t *testing.T) {
 		{func(c *InjectConfig) { c.BGP.RouterID = "" }, "err.inject.router_id_required"},
 		{func(c *InjectConfig) { c.BGP.RouterID = "2001:db8::1" }, "err.config.router_id_ipv4"},
 		{func(c *InjectConfig) { c.BGP.PeerAS = 65001 }, "err.config.ebgp_only"},
-		{func(c *InjectConfig) { c.PortA.IPv4 = "" }, "err.config.need"},
-		{func(c *InjectConfig) { c.PortA.IPv6 = "fe80::1/64" }, "err.config.need"},
 		{func(c *InjectConfig) { c.BGP.Peer6 = "" }, "err.config.need"},
 		{func(c *InjectConfig) { c.IPv4.Count = 0 }, "err.routegen.inj_count"},
 		{func(c *InjectConfig) { c.IPv4.Count, c.IPv6.Count = 1500000, 500001 }, "err.routegen.too_many"},
@@ -94,19 +91,28 @@ func TestInjectResolveErrors(t *testing.T) {
 	} {
 		cfg := validInject()
 		c.mod(&cfg)
-		_, err := cfg.Resolve()
+		_, err := cfg.Resolve(testPorts)
 		var e *i18n.Error
 		if !errors.As(err, &e) || e.Msg.ID != c.id {
 			t.Errorf("%s: got %v", c.id, err)
 		}
 	}
+	// the injected families need port A addresses
+	cfg := validInject()
+	if _, err := cfg.Resolve(PortAddrs{A4: testPorts.A4}); i18n.ID(err) != "err.config.need_port" {
+		t.Errorf("no port A IPv6: %v", err)
+	}
+	cfg.Family = FamilyIPv4
+	if _, err := cfg.Resolve(PortAddrs{A4: testPorts.A4}); err != nil {
+		t.Errorf("IPv4 only: %v", err)
+	}
 	// 254 additional AS numbers and 32 of each community are accepted;
 	// combined with only an IPv4 peer is enough for both families.
-	cfg := validInject()
+	cfg = validInject()
 	cfg.Attrs.ASPath = many("65010", 254)
 	cfg.Attrs.Communities, cfg.Attrs.LargeCommunities = many("1:1", 32), many("1:1:1", 32)
 	cfg.BGP.Combined, cfg.BGP.Peer6 = true, ""
-	if r, err := cfg.Resolve(); err != nil || len(r.Attrs.ASPath) != 255 {
+	if r, err := cfg.Resolve(testPorts); err != nil || len(r.Attrs.ASPath) != 255 {
 		t.Errorf("limits: %v", err)
 	}
 }

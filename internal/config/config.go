@@ -172,15 +172,13 @@ func (s *System) TxWorkers() int {
 
 // TestConfig is one test's settings (a "profile" when saved with a name).
 type TestConfig struct {
-	PortA struct {
-		IPv4 string `json:"ipv4"` // e.g. 192.0.2.1/30
-		IPv6 string `json:"ipv6"` // e.g. 2001:db8:a::1/64
-	} `json:"port_a"`
+	// PortA holds port addresses of older versions (see LegacyAddrs).
+	PortA LegacyAddrs `json:"port_a,omitzero"`
 	PortB struct {
-		IPv4     string `json:"ipv4"`
-		IPv6     string `json:"ipv6"`
-		Gateway4 string `json:"gateway4"` // DUT address on port B side
-		Gateway6 string `json:"gateway6"`
+		LegacyIPv4 string `json:"ipv4,omitempty"` // older versions, see LegacyAddrs
+		LegacyIPv6 string `json:"ipv6,omitempty"`
+		Gateway4   string `json:"gateway4"` // DUT address on port B side
+		Gateway6   string `json:"gateway6"`
 	} `json:"port_b"`
 	BGP    BGP     `json:"bgp"`
 	Blocks []Block `json:"blocks"`
@@ -196,6 +194,28 @@ type TestConfig struct {
 		CooldownSec int  `json:"cooldown_sec"`
 	} `json:"test"`
 	Note string `json:"note,omitempty"`
+}
+
+// LegacyAddrs are the port addresses that older versions kept in the test
+// and route injection settings. Since F-20 the addresses come from the port
+// settings (internal/netcfg): these keys are accepted and dropped when
+// settings are read (ParseTest, ParseInject), and only stay in the meta.json
+// of older results, where the Web UI still shows them.
+type LegacyAddrs struct {
+	IPv4 string `json:"ipv4,omitempty"`
+	IPv6 string `json:"ipv6,omitempty"`
+}
+
+// DropLegacy removes the port addresses of older versions.
+func (c *TestConfig) DropLegacy() {
+	c.PortA = LegacyAddrs{}
+	c.PortB.LegacyIPv4, c.PortB.LegacyIPv6 = "", ""
+}
+
+// PortAddrs are the addresses of ports A and B (from the port settings).
+// A zero prefix means the family is not used on the port.
+type PortAddrs struct {
+	A4, A6, B4, B6 netip.Prefix
 }
 
 // BGP is the BGP part of the test and route injection configurations.
@@ -265,13 +285,10 @@ type Block struct {
 }
 
 // DefaultTest returns a test configuration with the design's default values
-// and the address plan example of design ch.3.
+// and the DUT addresses of the address plan example of design ch.3 (the
+// port addresses are in the port settings).
 func DefaultTest() TestConfig {
 	var c TestConfig
-	c.PortA.IPv4 = "192.0.2.1/30"
-	c.PortA.IPv6 = "2001:db8:a::1/64"
-	c.PortB.IPv4 = "198.51.100.1/30"
-	c.PortB.IPv6 = "2001:db8:b::1/64"
 	c.PortB.Gateway4 = "198.51.100.2"
 	c.PortB.Gateway6 = "2001:db8:b::2"
 	c.BGP.LocalAS = 65001
@@ -319,19 +336,23 @@ func ParseTest(b []byte) (*TestConfig, error) {
 	if err := dec.Decode(&c); err != nil {
 		return nil, i18n.New("err.config.test_json", "err", err)
 	}
+	c.DropLegacy()
 	c.Defaults()
 	return &c, nil
 }
 
 // Resolved holds parsed, validated values of a test configuration.
 type Resolved struct {
-	A4, A6       netip.Prefix // port A addresses
-	B4, B6       netip.Prefix // port B addresses
+	A4, A6       netip.Prefix // port A addresses (port settings)
+	B4, B6       netip.Prefix // port B addresses (port settings)
 	GW4, GW6     netip.Addr
 	Peer4, Peer6 netip.Addr
 	RouterID     netip.Addr
 	Specs        []routegen.BlockSpec
 	HasV4, HasV6 bool
+	// Warnings are problems that do not prevent the test, such as a BGP
+	// peer outside the subnet of port A.
+	Warnings []i18n.Message
 }
 
 func optPrefix(s, what string) (netip.Prefix, error) {
@@ -356,22 +377,11 @@ func optAddr(s, what string) (netip.Addr, error) {
 	return a, nil
 }
 
-// Resolve validates the configuration and returns parsed values.
-func (c *TestConfig) Resolve() (*Resolved, error) {
-	r := &Resolved{}
+// Resolve validates the configuration with the addresses of the port
+// settings and returns parsed values.
+func (c *TestConfig) Resolve(ports PortAddrs) (*Resolved, error) {
+	r := &Resolved{A4: ports.A4, A6: ports.A6, B4: ports.B4, B6: ports.B6}
 	var err error
-	if r.A4, err = optPrefix(c.PortA.IPv4, "field.port_a_ipv4"); err != nil {
-		return nil, err
-	}
-	if r.A6, err = optPrefix(c.PortA.IPv6, "field.port_a_ipv6"); err != nil {
-		return nil, err
-	}
-	if r.B4, err = optPrefix(c.PortB.IPv4, "field.port_b_ipv4"); err != nil {
-		return nil, err
-	}
-	if r.B6, err = optPrefix(c.PortB.IPv6, "field.port_b_ipv6"); err != nil {
-		return nil, err
-	}
 	if r.GW4, err = optAddr(c.PortB.Gateway4, "field.port_b_gateway4"); err != nil {
 		return nil, err
 	}
@@ -405,17 +415,31 @@ func (c *TestConfig) Resolve() (*Resolved, error) {
 	if len(c.Blocks) == 0 {
 		return nil, i18n.New("err.config.blocks_required")
 	}
-	for i, b := range c.Blocks {
-		s, err := b.spec()
-		if err != nil {
-			return nil, i18n.New("err.config.block", "n", i+1, "err", err)
-		}
+	if r.Specs, err = c.Specs(); err != nil {
+		return nil, err
+	}
+	for _, s := range r.Specs {
 		if s.Start.Addr().Is6() {
 			r.HasV6 = true
 		} else {
 			r.HasV4 = true
 		}
-		r.Specs = append(r.Specs, s)
+	}
+	if r.HasV4 {
+		if err := needPort(r.A4, false, "A"); err != nil {
+			return nil, err
+		}
+		if err := needPort(r.B4, false, "B"); err != nil {
+			return nil, err
+		}
+	}
+	if r.HasV6 {
+		if err := needPort(r.A6, true, "A"); err != nil {
+			return nil, err
+		}
+		if err := needPort(r.B6, true, "B"); err != nil {
+			return nil, err
+		}
 	}
 	type need struct {
 		ok     bool
@@ -424,21 +448,13 @@ func (c *TestConfig) Resolve() (*Resolved, error) {
 	}
 	checks := []need{}
 	if r.HasV4 {
-		checks = append(checks,
-			need{r.A4.IsValid() && r.A4.Addr().Is4(), "IPv4", "field.port_a_ipv4"},
-			need{r.B4.IsValid() && r.B4.Addr().Is4(), "IPv4", "field.port_b_ipv4"},
-			need{r.GW4.Is4(), "IPv4", "field.port_b_gateway4_dut"},
-		)
+		checks = append(checks, need{r.GW4.Is4(), "IPv4", "field.port_b_gateway4_dut"})
 		if !c.BGP.Combined || !r.Peer6.IsValid() {
 			checks = append(checks, need{r.Peer4.Is4(), "IPv4", "field.peer4"})
 		}
 	}
 	if r.HasV6 {
-		checks = append(checks,
-			need{r.A6.IsValid() && r.A6.Addr().Is6(), "IPv6", "field.port_a_ipv6"},
-			need{r.B6.IsValid() && r.B6.Addr().Is6(), "IPv6", "field.port_b_ipv6"},
-			need{r.GW6.Is6(), "IPv6", "field.port_b_gateway6_dut"},
-		)
+		checks = append(checks, need{r.GW6.Is6(), "IPv6", "field.port_b_gateway6_dut"})
 		if !c.BGP.Combined || !r.Peer4.IsValid() {
 			checks = append(checks, need{r.Peer6.Is6(), "IPv6", "field.peer6"})
 		}
@@ -448,7 +464,57 @@ func (c *TestConfig) Resolve() (*Resolved, error) {
 			return nil, i18n.New("err.config.need", "family", n.family, "what", i18n.M(n.what))
 		}
 	}
+	// the gateway must be on port B's subnet; a BGP peer outside port A's
+	// subnet may be reachable some other way (multihop), so only warn
+	if r.HasV4 && !r.B4.Contains(r.GW4) {
+		return nil, i18n.New("err.config.gw_subnet", "gw", r.GW4.String(), "prefix", r.B4.Masked().String())
+	}
+	if r.HasV6 && !r.B6.Contains(r.GW6) {
+		return nil, i18n.New("err.config.gw_subnet", "gw", r.GW6.String(), "prefix", r.B6.Masked().String())
+	}
+	r.Warnings = peerWarnings(r.Peer4, r.Peer6, r.A4, r.A6)
 	return r, nil
+}
+
+// needPort returns an error when the port settings have no address of the
+// family used by the configuration.
+func needPort(p netip.Prefix, v6 bool, port string) error {
+	if p.IsValid() && p.Addr().Is6() == v6 {
+		return nil
+	}
+	fam := "IPv4"
+	if v6 {
+		fam = "IPv6"
+	}
+	return i18n.New("err.config.need_port", "port", port, "family", fam)
+}
+
+// peerWarnings warns about BGP peers outside the subnet of port A.
+func peerWarnings(peer4, peer6 netip.Addr, a4, a6 netip.Prefix) []i18n.Message {
+	var w []i18n.Message
+	for _, x := range []struct {
+		peer netip.Addr
+		p    netip.Prefix
+	}{{peer4, a4}, {peer6, a6}} {
+		if x.peer.IsValid() && x.p.IsValid() && x.peer.Is6() == x.p.Addr().Is6() && !x.p.Contains(x.peer) {
+			w = append(w, i18n.M("warn.config.peer_subnet", "peer", x.peer.String(), "prefix", x.p.Masked().String()))
+		}
+	}
+	return w
+}
+
+// Specs parses the route blocks (also of a saved result, whose port
+// addresses are not needed to rebuild its route table).
+func (c *TestConfig) Specs() ([]routegen.BlockSpec, error) {
+	var out []routegen.BlockSpec
+	for i, b := range c.Blocks {
+		s, err := b.spec()
+		if err != nil {
+			return nil, i18n.New("err.config.block", "n", i+1, "err", err)
+		}
+		out = append(out, s)
+	}
+	return out, nil
 }
 
 func (b Block) spec() (routegen.BlockSpec, error) {

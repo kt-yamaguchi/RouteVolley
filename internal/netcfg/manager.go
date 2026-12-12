@@ -109,16 +109,10 @@ func (m *Manager) Startup() (changes, warns []i18n.Message, err error) {
 		return nil, nil, err
 	}
 	if !exists {
-		lease, err := m.store.lockExclusive()
+		iw, err := m.initFile(snap)
 		if err != nil {
 			return nil, nil, err
 		}
-		defer lease.Release()
-		init, iw := Initial(snap, m.ifA, m.ifB)
-		if err := m.store.save(&init); err != nil {
-			return nil, nil, err
-		}
-		warns = append(warns, i18n.M("warn.ports.initial", "path", m.store.Path()))
 		warns = append(warns, iw...)
 	} else {
 		lease, err := m.store.lockExclusive()
@@ -139,6 +133,36 @@ func (m *Manager) Startup() (changes, warns []i18n.Message, err error) {
 	m.warnings = warns
 	m.mu.Unlock()
 	return changes, warns, nil
+}
+
+// Init creates ports.json from the current addresses of the ports when it
+// does not exist yet (changing nothing), so that changing one port does not
+// clear the other. It is what `routevolley port set` does first.
+func (m *Manager) Init() ([]i18n.Message, error) {
+	if _, exists, err := m.store.Load(); err != nil || exists {
+		return nil, err
+	}
+	snap, err := m.k.snapshot()
+	if errors.Is(err, ErrUnsupported) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return m.initFile(snap)
+}
+
+func (m *Manager) initFile(snap *Snapshot) ([]i18n.Message, error) {
+	lease, err := m.store.lockExclusive()
+	if err != nil {
+		return nil, err
+	}
+	defer lease.Release()
+	init, warns := Initial(snap, m.ifA, m.ifB)
+	if err := m.store.save(&init); err != nil {
+		return nil, err
+	}
+	return append([]i18n.Message{i18n.M("warn.ports.initial", "path", m.store.Path())}, warns...), nil
 }
 
 // check reads the kernel state and validates f for both ports.
@@ -296,6 +320,11 @@ func (m *Manager) Acquire() (lease *Lease, a, b *Port, changes []i18n.Message, e
 	}
 	if _, err := m.k.snapshot(); errors.Is(err, ErrUnsupported) {
 		// nothing can be applied: use the stored settings as they are
+		for _, p := range []string{"a", "b"} {
+			if _, err := net.InterfaceByName(m.Ifname(p)); err != nil {
+				return fail(i18n.New("err.ports.no_interface", "port", PortLabel(p), "ifname", m.Ifname(p)))
+			}
+		}
 		if a, err = f.A.Parse("a", m.ifA); err != nil {
 			return fail(err)
 		}
@@ -391,9 +420,10 @@ func (m *Manager) Status() Status {
 }
 
 // DescribeSettings returns a one-line description of the settings of a port
-// for the operation log and the CLI ("VLAN 100, 192.0.2.1/30, -").
+// for the operation log and the CLI ("VLAN 100, IPv4 192.0.2.1/30, IPv6 -";
+// "-" is none).
 func DescribeSettings(s PortSettings) string {
-	v := "none"
+	v := "-"
 	if s.VLAN > 0 {
 		v = strconv.Itoa(s.VLAN)
 	}

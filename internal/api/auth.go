@@ -218,8 +218,14 @@ func (s *Server) stillValid(p *principal) bool {
 
 // record writes an operation of the request's user to the operation log.
 func (s *Server) record(r *http.Request, op, target string, err error) {
+	s.recordDetail(r, op, target, nil, err)
+}
+
+// recordDetail records an operation with what it changed (detail). When the
+// operation failed, the reason replaces the detail.
+func (s *Server) recordDetail(r *http.Request, op, target string, detail *i18n.Message, err error) {
 	p := from(r)
-	s.writeAudit(audit.Record{User: p.user(), IP: p.ip, Via: p.via, Op: op, Target: target}, err)
+	s.writeAudit(audit.Record{User: p.user(), IP: p.ip, Via: p.via, Op: op, Target: target, Detail: detail}, err)
 }
 
 func (s *Server) writeAudit(rec audit.Record, err error) {

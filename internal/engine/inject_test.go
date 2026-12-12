@@ -14,6 +14,7 @@ import (
 	"github.com/kt-yamaguchi/routevolley/internal/bgp"
 	"github.com/kt-yamaguchi/routevolley/internal/config"
 	"github.com/kt-yamaguchi/routevolley/internal/i18n"
+	"github.com/kt-yamaguchi/routevolley/internal/netcfg"
 	"github.com/kt-yamaguchi/routevolley/internal/store"
 )
 
@@ -161,11 +162,33 @@ func injectEnv(t *testing.T) (*Engine, *testPeer, config.InjectConfig) {
 	}
 	e := New(sys, st, "test")
 	e.injHooks.peerPort = port
+	e.SetPorts(&fakePorts{a: &netcfg.Port{Port: "a", Ifname: sys.Ports.A.Ifname,
+		V4: netip.MustParsePrefix("127.0.0.1/8"), V6: netip.MustParsePrefix("::1/128")}})
 	c := config.DefaultInject()
-	c.PortA.IPv4, c.PortA.IPv6 = "127.0.0.1/8", "::1/128"
 	c.BGP.Peer4, c.BGP.Peer6, c.BGP.RouterID = "127.0.0.1", "::1", "192.0.2.1"
 	c.IPv4.Count, c.IPv6.Count = 20000, 20000
 	return e, p, c
+}
+
+// fakePorts gives fixed port settings (loopback addresses cannot be set in
+// the real port settings) and counts how often the ports were acquired.
+type fakePorts struct {
+	a        *netcfg.Port
+	err      error // returned by Acquire
+	acquired int
+}
+
+func (f *fakePorts) Ports() (a, b *netcfg.Port, file *netcfg.File, err error) {
+	return f.a, &netcfg.Port{Port: "b", Ifname: "unused"}, &netcfg.File{}, nil
+}
+
+func (f *fakePorts) Acquire() (*netcfg.Lease, *netcfg.Port, *netcfg.Port, []i18n.Message, error) {
+	f.acquired++
+	if f.err != nil {
+		return nil, nil, nil, nil, f.err
+	}
+	a, b, _, _ := f.Ports()
+	return nil, a, b, nil, nil
 }
 
 func waitState(t *testing.T, e *Engine, want InjectState) InjectStatus {
@@ -304,13 +327,19 @@ func TestInjectRefusedDuringTest(t *testing.T) {
 
 func TestInjectSettingsError(t *testing.T) {
 	e, _, c := injectEnv(t)
-	c.PortA.IPv4 = "192.0.2.123/24" // not on the loopback interface
+	fp := &fakePorts{a: &netcfg.Port{Port: "a", Ifname: "lo", V4: netip.MustParsePrefix("127.0.0.1/8")}} // no IPv6
+	e.SetPorts(fp)
 	err := e.InjectStart(c, nil)
-	if !errIs(err, "err.engine.no_addr") {
+	if !errIs(err, "err.config.need_port") || fp.acquired != 1 {
 		t.Fatalf("err %v", err)
 	}
-	if s := e.InjectStatus(); s.State != InjStopped || s.ErrorMsg == nil || s.ErrorMsg.ID != "err.engine.no_addr" {
+	if s := e.InjectStatus(); s.State != InjStopped || s.ErrorMsg == nil || s.ErrorMsg.ID != "err.config.need_port" {
 		t.Errorf("status %+v", s)
+	}
+	// ports held by another process
+	e.SetPorts(&fakePorts{a: fp.a, err: netcfg.ErrBusy})
+	if err := e.InjectStart(c, nil); !errIs(err, "err.ports.busy") {
+		t.Errorf("busy: %v", err)
 	}
 }
 
