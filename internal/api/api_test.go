@@ -29,8 +29,10 @@ func serverStore(t *testing.T) (*httptest.Server, *store.Store) {
 	sys := &config.System{}
 	sys.Ports.A.Ifname, sys.Ports.B.Ifname = "rvtestA", "rvtestB"
 	sys.Defaults()
-	srv := httptest.NewServer(New(engine.New(sys, st, "test"), st, nil).Handler())
+	eng := engine.New(sys, st, "test")
+	srv := httptest.NewServer(New(eng, st, nil, Options{}).Handler())
 	t.Cleanup(srv.Close)
+	t.Cleanup(func() { eng.Wait() }) // a started test writes its result before the directory is removed
 	return srv, st
 }
 

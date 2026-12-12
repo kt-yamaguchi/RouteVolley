@@ -120,3 +120,60 @@ func TestParseTestDefaults(t *testing.T) {
 		t.Errorf("unknown field accepted: %v", err)
 	}
 }
+
+// HTTP and auth.disabled are allowed only on loopback; HTTPS is the default
+// elsewhere.
+func TestWebSecurity(t *testing.T) {
+	yes, no := true, false
+	for _, tc := range []struct {
+		listen   string
+		tls      *bool
+		cert     string
+		disabled bool
+		useTLS   bool
+		err      string
+	}{
+		{listen: "0.0.0.0:8080", useTLS: true},
+		{listen: "10.1.2.3:443", useTLS: true},
+		{listen: ":8080", useTLS: true},
+		{listen: "127.0.0.1:8080", useTLS: false},
+		{listen: "[::1]:8080", useTLS: false},
+		{listen: "localhost:8080", useTLS: false},
+		{listen: "127.0.0.1:8080", tls: &yes, useTLS: true},
+		{listen: "127.0.0.1:8443", cert: "/c.pem", useTLS: true},
+		{listen: "127.0.0.1:8080", disabled: true, useTLS: false},
+		{listen: "0.0.0.0:8080", tls: &no, err: "err.config.http_loopback"},
+		{listen: "[::]:8080", tls: &no, err: "err.config.http_loopback"},
+		{listen: "0.0.0.0:8080", disabled: true, err: "err.config.auth_disabled_loopback"},
+		{listen: "127.0.0.1:8080", tls: &no, cert: "/c.pem", err: "err.config.tls_conflict"},
+		{listen: "8080", err: "err.config.listen"},
+	} {
+		s := &System{}
+		s.Ports.A.Ifname, s.Ports.B.Ifname = "a", "b"
+		s.Web.Listen, s.Web.TLS, s.Web.TLSCert, s.Auth.Disabled = tc.listen, tc.tls, tc.cert, tc.disabled
+		if tc.cert != "" {
+			s.Web.TLSKey = "/k.pem"
+		}
+		s.Defaults()
+		err := s.Validate()
+		if tc.err != "" {
+			if i18n.ID(err) != tc.err {
+				t.Errorf("%+v: got %v, want %s", tc, err, tc.err)
+			}
+			continue
+		}
+		if err != nil || s.UseTLS() != tc.useTLS {
+			t.Errorf("%+v: err %v, tls %v", tc, err, s.UseTLS())
+		}
+	}
+	s := &System{}
+	s.Ports.A.Ifname, s.Ports.B.Ifname = "a", "b"
+	s.Web.TLSCert = "/c.pem"
+	s.Defaults()
+	if i18n.ID(s.Validate()) != "err.config.tls_pair" {
+		t.Error("cert without key accepted")
+	}
+	if s.Auth.SessionIdleMinutes != 480 || s.Auth.AuditRetentionDays != 90 {
+		t.Errorf("defaults %+v", s.Auth)
+	}
+}

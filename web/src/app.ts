@@ -1,4 +1,4 @@
-import { api, connectWS, Block, Curve, Ev, FamilyPlan, InjectConfig, InjectRoutes, InjectValidation, LivePoint, Meta, Metrics, Progress, Status, Summary, TestConfig, WsMessage } from "./api.js";
+import { api, connectWS, setAuthHandler, Actor, ApiError, AuditRecord, Block, Curve, Ev, FamilyPlan, InjectConfig, InjectRoutes, InjectValidation, LivePoint, Me, Meta, Metrics, Progress, Status, Summary, TestConfig, TokenInfo, UserInfo, WsMessage } from "./api.js";
 import { fmtSec, LineChart, Series } from "./chart.js";
 import { currentLang, esc, fmtDate, fmtInt, fmtMs, fmtNum, Lang, msgText, NBSP, setLang, t, th } from "./i18n.js";
 
@@ -42,6 +42,33 @@ function evText(ev: Ev): string {
   const rel = ev.t0_ns != null ? ` [T0${ev.t0_ns >= 0 ? "+" : ""}${(ev.t0_ns / 1e9).toFixed(6)}s]` : "";
   return `${dt(ev.at)}${rel} ${msgText(ev.msg)}`;
 }
+
+// ---- who is logged in ----------------------------------------------------------
+
+// me is the logged-in user (null before login). With auth.disabled the
+// server answers auth_disabled and there is no user.
+let me: Me | null = null;
+const isAdmin = () => !!me && (me.auth_disabled || me.user?.role === "admin");
+const myName = () => me?.user?.name ?? "";
+
+// actorName returns the display name of who started or stopped something.
+function actorName(a: Actor | null | undefined): string {
+  if (!a) return "—";
+  if (!a.user) return t("ui.actor.anonymous");
+  return a.name && a.name !== a.user ? `${a.name} (${a.user})` : a.user;
+}
+const VIAS: Record<string, string> = { web: "ui.via.web", api: "ui.via.api", cli: "ui.via.cli" };
+const viaLabel = (v?: string) => (v && v in VIAS ? t(VIAS[v]) : v || "—");
+// actorShort is the display name alone (for narrow columns).
+const actorShort = (a: Actor) => (a.user ? a.name || a.user : t("ui.actor.anonymous"));
+// actorHow is how (Web UI, API, CLI) and from where.
+const actorHow = (a: Actor) => [viaLabel(a.via), a.ip].filter(Boolean).join(", ");
+// actorFull is the name with how and from where.
+function actorFull(a: Actor | null | undefined): string {
+  return a ? `${actorName(a)} (${actorHow(a)})` : "—";
+}
+// startedByOther reports whether someone else started what a is about.
+const startedByOther = (a: Actor | null | undefined) => !!a && !!me && !me.auth_disabled && (a.user ?? "") !== myName();
 
 // ---- live state shared by views ---------------------------------------------
 
@@ -99,7 +126,7 @@ function onWS(m: WsMessage) {
       break;
     case "done":
       toast(t("ui.toast.test_done", { id: m.data.id, reason: endLabel(m.data.end_reason) }), m.data.end_reason !== "all_reached");
-      api.status().then((s) => { status = s; notify(); });
+      api.status(true).then((s) => { status = s; notify(); }).catch(() => {});
       break;
   }
   updateNav();
@@ -130,6 +157,7 @@ async function switchLang(l: Lang) {
   }
   translateStatic();
   updateNav();
+  updateUser();
   beforeRedraw?.();
   const y = window.scrollY;
   await route();
@@ -149,14 +177,25 @@ async function route() {
   const h = location.hash.replace(/^#/, "") || "/";
   const [path, query] = h.split("?");
   const params = new URLSearchParams(query ?? "");
-  const nav = path.startsWith("/config") ? "config" : path.startsWith("/run") ? "run" : path.startsWith("/inject") ? "inject" : path.startsWith("/results") || path.startsWith("/compare") ? "results" : "dashboard";
+  const navs = ["config", "run", "inject", "users", "audit", "password", "tokens"];
+  const first = path.split("/")[1] ?? "";
+  const nav = navs.includes(first) ? first : first === "results" || first === "compare" ? "results" : "dashboard";
   $$("[data-nav]", document).forEach((a) => a.classList.toggle("active", a.dataset.nav === nav));
   // a fresh element per page drops the previous page's event listeners
   const fresh = view.cloneNode(false) as HTMLElement;
   view.replaceWith(fresh);
   view = fresh;
+  document.body.classList.toggle("anon", !me);
+  document.body.classList.toggle("must-change", !!me?.user?.must_change);
   let m: RegExpMatchArray | null;
-  if (path === "/" || path === "") cleanup = await dashboard();
+  if (!me) cleanup = await loginView();
+  else if (me.user?.must_change) cleanup = await passwordView(true);
+  else if (path === "/" || path === "") cleanup = await dashboard();
+  else if (path === "/password") cleanup = await passwordView(false);
+  else if (path === "/tokens") cleanup = await tokensView();
+  else if ((path === "/users" || path === "/audit") && !isAdmin()) view.innerHTML = `<div class="panel empty">${esc(t("err.auth.admin_only"))}</div>`;
+  else if (path === "/users") cleanup = await usersView();
+  else if (path === "/audit") cleanup = await auditView();
   else if (path === "/config") cleanup = await configView();
   else if (path === "/run") cleanup = await runView();
   else if (path === "/inject") cleanup = await injectView();
@@ -184,8 +223,8 @@ async function dashboard(): Promise<Cleanup> {
     const p = status.progress;
     $("#d-state").innerHTML = `<h2>${esc(t("ui.dash.state"))}</h2>
       <div class="figs"><div class="fig big"><div class="v">${esc(stateLabel(p.state))}</div><div class="k">${esc(msgText(p.message_msg, p.message))}</div></div></div>
-      ${p.test_id && p.state !== "idle" ? `<p class="small">${th("ui.dash.running", { id: p.test_id }, { link: `<a href="#/run">${esc(t("ui.dash.see_progress"))}</a>` })}</p>` : ""}
-      ${injRunning() ? `<p class="small">${th("ui.dash.inject_running", { state: injLabel(status.inject.state) }, { link: `<a href="#/inject">${esc(t("ui.nav.inject"))}</a>` })}</p>` : ""}`;
+      ${p.test_id && p.state !== "idle" ? `<p class="small">${th("ui.dash.running", { id: p.test_id }, { link: `<a href="#/run">${esc(t("ui.dash.see_progress"))}</a>` })}${startedLine(p.started_by)}</p>` : ""}
+      ${injRunning() ? `<p class="small">${th("ui.dash.inject_running", { state: injLabel(status.inject.state) }, { link: `<a href="#/inject">${esc(t("ui.nav.inject"))}</a>` })}${startedLine(status.inject.started_by)}</p>` : ""}`;
     $("#d-ports").innerHTML = `<h2>${esc(t("ui.dash.ports"))}</h2><div class="scroll-x"><table><tr><th>${esc(t("ui.dash.port"))}</th><th>${esc(t("ui.dash.interface"))}</th><th>${esc(t("ui.dash.link"))}</th><th>${esc(t("ui.dash.speed"))}</th><th>MAC</th></tr>
       ${status.ports.map((x) => `<tr><td>${esc(x.name)}</td><td>${esc(x.ifname)}</td><td>${!x.exists ? `<span class="tag err">${esc(t("ui.dash.missing"))}</span>` : x.oper === "up" ? '<span class="tag ok">up</span>' : `<span class="tag warn">${esc(x.oper)}</span>`}</td><td>${esc(x.speed || "—")}</td><td class="small">${esc(x.mac)}</td></tr>`).join("")}</table></div>`;
     const ss = p.sessions ?? [];
@@ -197,6 +236,11 @@ async function dashboard(): Promise<Cleanup> {
   };
   listeners.add(render);
   render();
+}
+
+// startedLine is " — started by NAME at TIME" for the dashboard.
+function startedLine(a: Actor | null | undefined): string {
+  return a ? `<br><span class="started-by">${esc(t("ui.started_by", { name: actorName(a), at: dt(a.at) }))}</span>` : "";
 }
 
 function sessTag(s: string): string {
@@ -421,8 +465,11 @@ async function runView(): Promise<Cleanup> {
     if (r) { live = []; events = []; toast(t("ui.toast.test_started", { id: r.id })); }
   };
   $("#stop").onclick = async () => {
-    if (!confirm(t("ui.run.confirm_abort"))) return;
-    if (await guard(api.stop())) toast(t("ui.toast.abort_requested"));
+    const by = status?.progress.started_by;
+    const other = startedByOther(by);
+    const q = other ? t("ui.run.confirm_abort_other", { name: actorName(by), at: dt(by?.at) }) : t("ui.run.confirm_abort");
+    if (!confirm(q)) return;
+    if (await guard(api.stop(other))) toast(t("ui.toast.abort_requested"));
   };
   const render = () => {
     if (!status) return;
@@ -440,6 +487,7 @@ async function runView(): Promise<Cleanup> {
     if (err) msgs.push(`<div class="notice err">${esc(err)}</div>`);
     if (p.precheck && p.precheck.hits > 0) msgs.push(`<div class="notice err">${esc(t("ui.run.precheck_hits", { hits: p.precheck.hits, samples: (p.precheck.samples ?? []).join(", ") }))}</div>`);
     const message = msgText(p.message_msg, p.message);
+    if (!idle && p.started_by) msgs.push(`<p class="started-by small">${esc(t("ui.started_by_full", { name: actorName(p.started_by), at: dt(p.started_by.at), how: actorHow(p.started_by) }))}</p>`);
     if (!idle && message) msgs.push(`<div class="notice">${esc(message)}</div>`);
     if (idle && p.test_id) msgs.push(`<div class="notice ok">${th("ui.run.last", {}, { link: `<a href="#/results/${esc(p.test_id)}">${esc(t("ui.run.see_result", { id: p.test_id }))}</a>` })}</div>`);
     $("#run-msg").innerHTML = msgs.join("");
@@ -642,11 +690,14 @@ async function injectView(): Promise<Cleanup> {
       render();
     } catch (e) {
       toast((e as Error).message, true);
-      api.status().then((s) => { status = s; notify(); });
+      api.status(true).then((s) => { status = s; notify(); }).catch(() => {});
     }
   };
   $("#inj-stop").onclick = async () => {
-    if (await guard(api.injectStop())) toast(t("ui.inj.stop_requested"));
+    const by = status?.inject.started_by;
+    const other = startedByOther(by);
+    if (other && !confirm(t("ui.inj.confirm_stop_other", { name: actorName(by), at: dt(by?.at) }))) return;
+    if (await guard(api.injectStop(other))) toast(t("ui.inj.stop_requested"));
   };
 
   const render = () => {
@@ -660,6 +711,7 @@ async function injectView(): Promise<Cleanup> {
     const cur = INJ_STEPS.indexOf(s.state);
     $$("#inj-steps li").forEach((li, i) => { li.className = !running ? "" : i < cur ? "done" : i === cur ? "now" : ""; });
     const msgs: string[] = [];
+    if (running && s.started_by) msgs.push(`<p class="started-by small">${esc(t("ui.started_by_full", { name: actorName(s.started_by), at: dt(s.started_by.at), how: actorHow(s.started_by) }))}</p>`);
     if (testBusy) msgs.push(`<div class="notice err">${th("ui.inj.test_running", {}, { link: `<a href="#/run">${esc(t("ui.nav.run"))}</a>` })}</div>`);
     const err = msgText(s.error_msg, s.error);
     if (err) msgs.push(`<div class="notice err">${esc(t("ui.inj.last_error", { at: dt(s.error_at ?? undefined) }))}<br>${esc(err)}</div>`);
@@ -698,11 +750,12 @@ async function resultsView(): Promise<Cleanup> {
     <div class="page-head"><div><h1>${esc(t("ui.nav.results"))}</h1><p class="muted">${esc(t("ui.res.sub"))}</p></div>
       <div class="actions"><button class="primary" id="cmp" disabled>${esc(t("ui.res.compare"))}</button></div></div>
     <section class="panel">${list.length === 0 ? `<div class="empty">${th("ui.res.empty", {}, { link: `<a href="#/run">${esc(t("ui.res.run_link"))}</a>` })}</div>` :
-    `<div class="scroll-x"><table class="results"><thead><tr><th></th><th>${esc(t("ui.res.id"))}</th><th>${esc(t("ui.res.started"))}</th><th>${esc(t("ui.res.end_reason"))}</th><th class="num">${esc(t("ui.res.routes"))}</th><th class="num">${esc(t("ui.res.ratio"))}</th><th class="num">50%</th><th class="num">99%</th><th class="num">${esc(t("ui.res.convergence"))}</th><th>${esc(t("ui.res.note"))}</th></tr></thead><tbody>
+    `<div class="scroll-x"><table class="results"><thead><tr><th></th><th>${esc(t("ui.res.id"))}</th><th>${esc(t("ui.res.started"))}</th><th>${esc(t("ui.res.end_reason"))}</th><th class="num">${esc(t("ui.res.routes"))}</th><th class="num">${esc(t("ui.res.ratio"))}</th><th class="num">50%</th><th class="num">99%</th><th class="num">${esc(t("ui.res.convergence"))}</th><th>${esc(t("ui.res.started_by"))}</th><th>${esc(t("ui.res.note"))}</th></tr></thead><tbody>
     ${list.map((s: Summary) => `<tr><td><input type="checkbox" data-id="${esc(s.id)}" aria-label="${esc(t("ui.res.include", { id: s.id }))}"></td>
       <td class="nowrap"><a href="#/results/${esc(s.id)}">${esc(s.id)}</a></td><td class="small nowrap">${dt(s.started_at)}</td><td>${endTag(s.end_reason)}</td>
       <td class="num">${fmtInt(s.metrics.total)}</td><td class="num">${pct(s.metrics.reached, s.metrics.total)}</td>
-      <td class="num">${ms(s.metrics.p50_ms)}</td><td class="num">${ms(s.metrics.p99_ms)}</td><td class="num">${ms(s.metrics.p100_ms)}</td><td class="small">${esc(s.note ?? "")}</td></tr>`).join("")}
+      <td class="num">${ms(s.metrics.p50_ms)}</td><td class="num">${ms(s.metrics.p99_ms)}</td><td class="num">${ms(s.metrics.p100_ms)}</td>
+      <td class="small actor" title="${esc(s.started_by ? actorFull(s.started_by) : "")}">${s.started_by ? esc(actorShort(s.started_by)) : "—"}${s.stopped_by ? `<div class="muted">${esc(t("ui.res.aborted_by", { name: actorShort(s.stopped_by) }))}</div>` : ""}</td><td class="small">${esc(s.note ?? "")}</td></tr>`).join("")}
     </tbody></table></div>`}</section>`;
   const sel = () => $$("input[data-id]:checked").map((e) => e.dataset.id!);
   const sync = () => {
@@ -762,7 +815,7 @@ async function detailView(id: string): Promise<Cleanup> {
   const detail = msgText(m.end_detail_msg, m.end_detail);
   const warnings = (m.warnings ?? []).map((w, i) => msgText(m.warnings_msg?.[i], w));
   view.innerHTML = `
-    <div class="page-head"><div><h1>${esc(t("ui.det.title", { id: m.id }))}</h1><p class="muted head-meta"><span>${esc(t("ui.det.started", { at: dt(m.started_at) }))}</span>${endTag(m.end_reason)}${c.note ? `<span>${esc(c.note)}</span>` : ""}</p></div>
+    <div class="page-head"><div><h1>${esc(t("ui.det.title", { id: m.id }))}</h1><p class="muted head-meta"><span>${esc(t("ui.det.started", { at: dt(m.started_at) }))}</span>${endTag(m.end_reason)}${m.started_by ? `<span>${esc(t("ui.det.started_by", { name: actorName(m.started_by) }))}</span>` : ""}${m.stopped_by ? `<span>${esc(t("ui.res.aborted_by", { name: actorName(m.stopped_by) }))}</span>` : ""}${c.note ? `<span>${esc(c.note)}</span>` : ""}</p></div>
       <div class="actions">
         <a href="/api/tests/${esc(id)}/export?format=csv"><button>${esc(t("ui.det.curve_csv"))}</button></a>
         <a href="/api/tests/${esc(id)}/export?format=prefix_csv"><button ${m.has_arrivals ? "" : "disabled"}>${esc(t("ui.det.prefix_csv"))}</button></a>
@@ -803,6 +856,8 @@ async function detailView(id: string): Promise<Cleanup> {
       <tr><th>BGP</th><td>${esc(t("ui.det.bgp_v", { local: String(c.bgp.local_as), peer: String(c.bgp.peer_as), peers: [c.bgp.peer4, c.bgp.peer6].filter(Boolean).join(" / "), mode: t(c.bgp.mode === "passive" ? "ui.det.passive" : "ui.det.active"), hold: c.bgp.hold_time }))}</td></tr>
       ${(c.blocks ?? []).map((b, i) => `<tr><th>${esc(t("ui.det.block", { n: i + 1 }))}</th><td>${esc(t("ui.det.block_v", { start: b.start, step: b.step, count: b.count }))}${b.as_path ? `, AS_PATH ${esc(b.as_path)}` : ""}${b.communities ? `, COMMUNITY ${esc(b.communities)}` : ""}${b.med != null ? `, MED ${b.med}` : ""}</td></tr>`).join("")}
       <tr><th>${esc(t("ui.probe"))}</th><td>${esc(t("ui.det.probe_v", { period: c.probe.period_ms, port: String(c.probe.dst_port) }))}</td></tr>
+      <tr><th>${esc(t("ui.det.started_by_row"))}</th><td>${m.started_by ? esc(actorFull(m.started_by)) : esc(t("ui.det.no_actor"))}</td></tr>
+      ${m.stopped_by ? `<tr><th>${esc(t("ui.det.stopped_by_row"))}</th><td>${esc(actorFull(m.stopped_by))} · ${dt(m.stopped_by.at)}</td></tr>` : ""}
       <tr><th>${esc(t("ui.det.tool"))}</th><td>RouteVolley ${esc(m.version)}, test_id ${m.test_id}</td></tr>
     </table></section>
     <section class="panel"><h2>${esc(t("ui.det.event_log"))}</h2><pre class="log" id="d-log">${esc(t("ui.loading"))}</pre></section>`;
@@ -848,7 +903,10 @@ async function compareView(ids: string[]): Promise<Cleanup> {
     <div class="page-head"><div><h1>${esc(t("ui.cmp.title"))}</h1><p class="muted">${esc(t("ui.cmp.sub", { n: metas.length }))}</p></div>
       <div class="actions"><label class="f check"><input type="checkbox" id="ratio" ${keptRatio ? "checked" : ""}>${esc(t("ui.chart.ratio"))}</label><a href="#/results"><button>${esc(t("ui.go_results"))}</button></a></div></div>
     <section class="panel"><div id="c-chart" class="tall"></div><div class="legend" id="c-legend"></div></section>
-    <section class="panel"><h2>${esc(t("ui.det.metrics"))}</h2><div class="scroll-x">${metricsTable(metas.map((m) => ({ name: m.config.note ? `${m.id} (${m.config.note})` : m.id, m: m.metrics })))}</div></section>`;
+    <section class="panel"><h2>${esc(t("ui.det.metrics"))}</h2><div class="scroll-x">${metricsTable(metas.map((m) => ({ name: m.config.note ? `${m.id} (${m.config.note})` : m.id, m: m.metrics })))}</div></section>
+    <section class="panel"><h2>${esc(t("ui.cmp.tests"))}</h2><div class="scroll-x"><table><tr><th>${esc(t("ui.res.id"))}</th><th>${esc(t("ui.res.started"))}</th><th>${esc(t("ui.res.end_reason"))}</th><th>${esc(t("ui.res.started_by"))}</th><th>${esc(t("ui.det.stopped_by_row"))}</th></tr>
+      ${metas.map((m) => `<tr><td class="nowrap"><a href="#/results/${esc(m.id)}">${esc(m.id)}</a></td><td class="small nowrap">${dt(m.started_at)}</td><td>${endTag(m.end_reason)}</td>
+        <td class="small">${m.started_by ? esc(actorFull(m.started_by)) : "—"}</td><td class="small">${m.stopped_by ? esc(actorFull(m.stopped_by)) : "—"}</td></tr>`).join("")}</table></div></section>`;
   const chart = new LineChart($("#c-chart"));
   const series: Series[] = [];
   metas.forEach((m, i) => {
@@ -866,6 +924,385 @@ async function compareView(ids: string[]): Promise<Cleanup> {
 }
 let compareRatio = true;
 
+// ---- accounts: login, password, API tokens ----------------------------------------
+
+const pad2 = (n: number) => String(n).padStart(2, "0");
+// localDate returns YYYY-MM-DD of a time in local time (for <input type=date>).
+function localDate(v: string | Date | null | undefined): string {
+  if (!v) return "";
+  const d = typeof v === "string" ? new Date(v) : v;
+  return isNaN(d.getTime()) ? "" : `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+}
+// endOfDay returns the last second of a local date as RFC 3339: an expiry
+// date means "usable through that day".
+function endOfDay(date: string): string | null {
+  const m = date.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  return m ? new Date(+m[1], +m[2] - 1, +m[3], 23, 59, 59).toISOString() : null;
+}
+const charCount = (s: string) => [...s].length;
+const MIN_PASSWORD = 12;
+
+function langSwitch(): string {
+  return `<div class="lang-switch" role="group" aria-label="${esc(t("ui.nav.lang"))}">
+    <button type="button" data-lang="en" lang="en" aria-pressed="${currentLang() === "en"}">English</button><button type="button" data-lang="ja" lang="ja" aria-pressed="${currentLang() === "ja"}">日本語</button></div>`;
+}
+const brandLine = `<div class="brand-line"><svg viewBox="0 0 40 24" aria-hidden="true"><path d="M2 22 C12 22 14 4 38 2" /></svg><span>RouteVolley</span></div>`;
+
+let loginDraft = "";
+
+async function loginView(): Promise<Cleanup> {
+  if (anonReason === "no_accounts") {
+    view.innerHTML = `<div class="login-wrap"><section class="panel login">${brandLine}
+      <h1>${esc(t("ui.login.setup_title"))}</h1>
+      <p>${esc(t("ui.login.setup_text"))}</p>
+      <pre class="cmd">sudo routevolley user add -admin ${esc(t("ui.login.setup_name"))}</pre>
+      <p class="muted small">${esc(t("ui.login.setup_after"))}</p>
+      <button class="primary" id="retry">${esc(t("ui.login.retry"))}</button>
+      ${langSwitch()}</section></div>`;
+    $("#retry").onclick = () => void checkAuth();
+  } else {
+    view.innerHTML = `<div class="login-wrap"><section class="panel login">${brandLine}
+      <h1>${esc(t("ui.login.title"))}</h1>
+      <div id="login-msg">${anonReason === "unreachable" ? `<div class="notice err">${esc(t("ui.login.unreachable"))}</div>` : ""}</div>
+      <form id="login-form" novalidate>
+        <label class="f">${esc(t("ui.login.user"))}<input name="user" autocomplete="username" autocapitalize="none" spellcheck="false" required value="${esc(loginDraft)}"></label>
+        <label class="f">${esc(t("ui.login.password"))}<input name="password" type="password" autocomplete="current-password" required></label>
+        <button class="primary" type="submit">${esc(t("ui.login.submit"))}</button>
+      </form>
+      ${langSwitch()}</section></div>`;
+    const form = $("#login-form") as HTMLFormElement;
+    const user = form.elements.namedItem("user") as HTMLInputElement;
+    const pw = form.elements.namedItem("password") as HTMLInputElement;
+    beforeRedraw = () => { loginDraft = user.value; };
+    form.onsubmit = async (ev) => {
+      ev.preventDefault();
+      const btn = form.querySelector("button") as HTMLButtonElement;
+      btn.disabled = true;
+      try {
+        me = await api.login(user.value.trim(), pw.value);
+        anonReason = "";
+        loginDraft = "";
+        updateUser();
+        if (!me.user?.must_change) await startLive();
+        await route();
+      } catch (e) {
+        $("#login-msg").innerHTML = `<div class="notice err" role="alert">${esc((e as Error).message)}</div>`;
+        pw.value = "";
+        pw.focus();
+        btn.disabled = false;
+      }
+    };
+    (user.value ? pw : user).focus();
+  }
+  $$("[data-lang]").forEach((b) => (b.onclick = () => switchLang(b.dataset.lang as Lang)));
+}
+
+async function passwordView(forced: boolean): Promise<Cleanup> {
+  view.innerHTML = `
+    <div class="page-head"><div><h1>${esc(t("ui.pw.title"))}</h1><p class="muted">${esc(t("ui.pw.sub", { min: MIN_PASSWORD }))}</p></div></div>
+    ${forced ? `<div class="notice">${esc(t("ui.pw.forced"))}</div>` : ""}
+    <section class="panel"><form id="pw-form" class="stack" novalidate>
+      <input type="text" name="username" autocomplete="username" value="${esc(myName())}" hidden>
+      <label class="f">${esc(t("ui.pw.current"))}<input name="current" type="password" autocomplete="current-password" required></label>
+      <label class="f">${esc(t("ui.pw.new"))}<input name="new" type="password" autocomplete="new-password" required minlength="${MIN_PASSWORD}"></label>
+      <label class="f">${esc(t("ui.pw.confirm"))}<input name="confirm" type="password" autocomplete="new-password" required></label>
+      <div id="pw-msg"></div>
+      <div class="actions"><button class="primary" type="submit">${esc(t("ui.pw.submit"))}</button>${forced ? `<button type="button" id="pw-logout">${esc(t("ui.nav.logout"))}</button>` : ""}</div>
+    </form></section>`;
+  const form = $("#pw-form") as HTMLFormElement;
+  const val = (n: string) => (form.elements.namedItem(n) as HTMLInputElement).value;
+  const fail = (m: string) => { $("#pw-msg").innerHTML = `<div class="notice err" role="alert">${esc(m)}</div>`; };
+  if (forced) $("#pw-logout").onclick = () => void logout();
+  form.onsubmit = async (ev) => {
+    ev.preventDefault();
+    if (charCount(val("new")) < MIN_PASSWORD) return fail(t("err.auth.password_short", { min: MIN_PASSWORD }));
+    if (val("new") !== val("confirm")) return fail(t("ui.pw.mismatch"));
+    try {
+      await api.changePassword(val("current"), val("new"));
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 401) return;
+      return fail((e as Error).message);
+    }
+    toast(t("ui.pw.changed"));
+    if (forced) {
+      me = await api.me();
+      updateUser();
+      await startLive();
+      if (location.hash !== "#/") location.hash = "#/";
+      else await route();
+    } else {
+      form.reset();
+      $("#pw-msg").innerHTML = "";
+    }
+  };
+  (form.elements.namedItem("current") as HTMLInputElement).focus();
+}
+
+const expiryText = (v?: string | null) => (v ? dt(v) : t("ui.no_expiry"));
+
+async function tokensView(): Promise<Cleanup> {
+  view.innerHTML = `
+    <div class="page-head"><div><h1>${esc(t("ui.nav.tokens"))}</h1><p class="muted">${esc(t("ui.tok.sub"))}</p></div></div>
+    <section class="panel"><h2>${esc(t("ui.tok.issue"))}</h2>
+      <form id="tok-form" novalidate><div class="fields top">
+        <label class="f">${esc(t("ui.tok.name"))}<input name="name" maxlength="64" required placeholder="${esc(t("ui.tok.name_ph"))}"></label>
+        <label class="f">${esc(t("ui.tok.expires"))}<input name="expires" type="date" min="${localDate(new Date())}"><span class="hint">${esc(t("ui.tok.expires_hint"))}</span></label>
+      </div><div class="actions" style="margin-top:.8rem"><button class="primary" type="submit">${esc(t("ui.tok.issue_btn"))}</button></div></form>
+      <div id="tok-new"></div>
+    </section>
+    <section class="panel"><h2>${esc(t("ui.tok.list"))}</h2><div id="tok-list"><p class="muted">${esc(t("ui.loading"))}</p></div></section>`;
+  const load = async () => {
+    const list = await guard(api.tokens());
+    if (!list) return;
+    $("#tok-list").innerHTML = list.length === 0 ? `<p class="muted">${esc(t("ui.tok.none"))}</p>` :
+      `<div class="scroll-x"><table><tr><th>${esc(t("ui.tok.name"))}</th><th>ID</th><th>${esc(t("ui.tok.created"))}</th><th>${esc(t("ui.tok.expires"))}</th><th></th></tr>
+      ${list.map((x: TokenInfo) => `<tr><td>${esc(x.name)}${x.expired ? ` <span class="tag err">${esc(t("ui.tok.expired"))}</span>` : ""}</td><td class="small">${esc(x.id)}</td>
+        <td class="small nowrap">${dt(x.created_at)}</td><td class="small nowrap">${esc(expiryText(x.expires_at))}</td>
+        <td><button class="danger" data-del="${esc(x.id)}" data-name="${esc(x.name)}">${esc(t("ui.delete"))}</button></td></tr>`).join("")}</table></div>`;
+  };
+  view.addEventListener("click", async (ev) => {
+    const b = (ev.target as HTMLElement).closest("[data-del]") as HTMLElement | null;
+    if (b) {
+      if (!confirm(t("ui.tok.confirm_delete", { name: b.dataset.name ?? "" }))) return;
+      try { await api.deleteToken(b.dataset.del!); } catch (e) { toast((e as Error).message, true); return; }
+      toast(t("ui.toast.deleted"));
+      await load();
+      return;
+    }
+    if ((ev.target as HTMLElement).id === "tok-copy") {
+      const v = $("#tok-secret").textContent ?? "";
+      navigator.clipboard?.writeText(v).then(() => toast(t("ui.tok.copied")), () => toast(t("ui.tok.copy_failed"), true));
+    }
+  });
+  const form = $("#tok-form") as HTMLFormElement;
+  form.onsubmit = async (ev) => {
+    ev.preventDefault();
+    const name = (form.elements.namedItem("name") as HTMLInputElement).value.trim();
+    const exp = (form.elements.namedItem("expires") as HTMLInputElement).value;
+    const r = await guard(api.createToken(name, exp ? endOfDay(exp) : null));
+    if (!r || !r.token) return;
+    form.reset();
+    $("#tok-new").innerHTML = `<div class="notice ok" style="margin-top:1rem"><strong>${esc(t("ui.tok.created_title", { name: r.name }))}</strong>
+      <p>${esc(t("ui.tok.copy_now"))}</p><p class="secret" id="tok-secret">${esc(r.token)}</p>
+      <div class="actions"><button type="button" id="tok-copy">${esc(t("ui.tok.copy"))}</button></div>
+      <p class="small" style="margin-top:.8rem">${esc(t("ui.tok.example"))}</p>
+      <pre class="cmd">curl -H "Authorization: Bearer ${esc(r.token)}" ${esc(location.origin)}/api/status</pre></div>`;
+    await load();
+  };
+  await load();
+  return () => { $("#tok-new").innerHTML = ""; }; // the secret is shown once
+}
+
+// ---- admins: accounts and operation log ----------------------------------------------
+
+function userState(u: UserInfo): string {
+  const tags: string[] = [];
+  if (u.disabled) tags.push(`<span class="tag err">${esc(t("ui.users.state.disabled"))}</span>`);
+  else if (u.expired) tags.push(`<span class="tag err">${esc(t("ui.users.state.expired"))}</span>`);
+  else tags.push(`<span class="tag ok">${esc(t("ui.users.state.enabled"))}</span>`);
+  if (u.locked_until) tags.push(`<span class="tag warn">${esc(t("ui.users.locked_until", { at: dt(u.locked_until) }))}</span>`);
+  if (u.must_change) tags.push(`<span class="tag">${esc(t("ui.users.state.must_change"))}</span>`);
+  return tags.join(" ");
+}
+
+function roleSelect(v: string): string {
+  return `<select name="role">${[["user", t("ui.role.user")], ["admin", t("ui.role.admin")]].map(([o, l]) => `<option value="${o}" ${o === v ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>`;
+}
+
+async function usersView(): Promise<Cleanup> {
+  const list = (await guard(api.users())) ?? [];
+  view.innerHTML = `
+    <div class="page-head"><div><h1>${esc(t("ui.nav.users"))}</h1><p class="muted">${esc(t("ui.users.sub"))}</p></div>
+      <div class="actions"><button class="primary" id="u-add">${esc(t("ui.users.add"))}</button></div></div>
+    <section class="panel" id="u-form" hidden></section>
+    <section class="panel"><div class="scroll-x"><table><tr><th>${esc(t("ui.users.name"))}</th><th>${esc(t("ui.users.display_name"))}</th><th>${esc(t("ui.users.role"))}</th>
+      <th>${esc(t("ui.users.state"))}</th><th>${esc(t("ui.users.expires"))}</th><th>${esc(t("ui.users.last_login"))}</th><th class="num">${esc(t("ui.users.tokens"))}</th><th></th></tr>
+      ${list.map((u) => `<tr><td>${esc(u.name)}</td><td>${esc(u.display_name)}</td><td>${esc(t(u.role === "admin" ? "ui.role.admin" : "ui.role.user"))}</td>
+        <td>${userState(u)}</td><td class="small nowrap">${u.expires_at ? `<span class="${u.expired ? "tag err" : ""}">${dt(u.expires_at)}</span>` : esc(t("ui.no_expiry"))}</td>
+        <td class="small nowrap">${u.last_login ? dt(u.last_login) : "—"}</td><td class="num">${fmtInt(u.tokens)}</td>
+        <td><button data-edit="${esc(u.name)}">${esc(t("ui.users.edit"))}</button></td></tr>`).join("")}</table></div></section>`;
+  const panel = $("#u-form");
+  const close = () => { panel.hidden = true; panel.innerHTML = ""; };
+  const msg = (m: string) => { $("#u-msg", panel).innerHTML = `<div class="notice err" role="alert">${esc(m)}</div>`; };
+  const field = (f: HTMLFormElement, n: string) => f.elements.namedItem(n) as HTMLInputElement;
+  const pwField = (label: string, hint: string, required: boolean) => `<label class="f">${esc(label)}<input name="password" type="password" autocomplete="new-password" ${required ? "required" : ""}><span class="hint">${esc(hint)}</span></label>`;
+  const today = localDate(new Date());
+  $("#u-add").onclick = () => {
+    panel.hidden = false;
+    panel.innerHTML = `<h2>${esc(t("ui.users.add"))}</h2><form novalidate><div class="fields top">
+      <label class="f">${esc(t("ui.users.name"))}<input name="name" required maxlength="32" autocapitalize="none" spellcheck="false" autocomplete="off"><span class="hint">${esc(t("ui.users.name_hint"))}</span></label>
+      <label class="f">${esc(t("ui.users.display_name"))}<input name="display_name" maxlength="64"></label>
+      <label class="f">${esc(t("ui.users.role"))}${roleSelect("user")}</label>
+      ${pwField(t("ui.users.initial_password"), t("ui.users.initial_password_hint", { min: MIN_PASSWORD }), true)}
+      <label class="f">${esc(t("ui.users.expires"))}<input name="expires" type="date" min="${today}"><span class="hint">${esc(t("ui.users.expires_hint"))}</span></label>
+      </div><div id="u-msg" style="margin-top:.8rem"></div>
+      <div class="actions"><button class="primary" type="submit">${esc(t("ui.users.create"))}</button><button type="button" data-cancel>${esc(t("ui.cancel"))}</button></div></form>`;
+    const f = $("form", panel) as HTMLFormElement;
+    field(f, "name").focus();
+    f.onsubmit = async (ev) => {
+      ev.preventDefault();
+      if (charCount(field(f, "password").value) < MIN_PASSWORD) return msg(t("err.auth.password_short", { min: MIN_PASSWORD }));
+      try {
+        await api.addUser({ name: field(f, "name").value.trim(), display_name: field(f, "display_name").value.trim(), role: (f.elements.namedItem("role") as HTMLSelectElement).value,
+          password: field(f, "password").value, expires_at: field(f, "expires").value ? endOfDay(field(f, "expires").value) : null });
+      } catch (e) { return msg((e as Error).message); }
+      toast(t("ui.users.created", { name: field(f, "name").value.trim() }));
+      await route();
+    };
+  };
+  const edit = (u: UserInfo) => {
+    panel.hidden = false;
+    panel.innerHTML = `<h2>${esc(t("ui.users.edit_title", { name: u.name }))}</h2><form novalidate><div class="fields top">
+      <label class="f">${esc(t("ui.users.display_name"))}<input name="display_name" maxlength="64" value="${esc(u.display_name)}"></label>
+      <label class="f">${esc(t("ui.users.role"))}${roleSelect(u.role)}</label>
+      <label class="f">${esc(t("ui.users.expires"))}<input name="expires" type="date" value="${esc(localDate(u.expires_at))}"><span class="hint">${esc(t("ui.users.expires_hint"))}</span></label>
+      ${pwField(t("ui.users.reset_password"), t("ui.users.reset_password_hint", { min: MIN_PASSWORD }), false)}
+      </div>
+      <label class="f check" style="margin-top:.8rem"><input type="checkbox" name="disabled" ${u.disabled ? "checked" : ""}>${esc(t("ui.users.disable"))}</label>
+      <div id="u-msg" style="margin-top:.8rem"></div>
+      <div class="actions"><button class="primary" type="submit">${esc(t("ui.users.save"))}</button><button type="button" data-cancel>${esc(t("ui.cancel"))}</button>
+        <button type="button" class="danger" id="u-del">${esc(t("ui.users.delete"))}</button></div></form>`;
+    const f = $("form", panel) as HTMLFormElement;
+    panel.scrollIntoView({ block: "nearest" });
+    f.onsubmit = async (ev) => {
+      ev.preventDefault();
+      const change: Record<string, unknown> = {
+        display_name: field(f, "display_name").value.trim(),
+        role: (f.elements.namedItem("role") as HTMLSelectElement).value,
+        disabled: field(f, "disabled").checked,
+      };
+      const exp = field(f, "expires").value;
+      if (exp !== localDate(u.expires_at)) change.expires_at = exp ? endOfDay(exp) : null;
+      const pw = field(f, "password").value;
+      if (pw) {
+        if (charCount(pw) < MIN_PASSWORD) return msg(t("err.auth.password_short", { min: MIN_PASSWORD }));
+        change.password = pw;
+      }
+      try { await api.updateUser(u.name, change); } catch (e) { return msg((e as Error).message); }
+      toast(t("ui.users.saved", { name: u.name }));
+      if (u.name === myName()) await checkAuth(); // own role or state changed
+      else await route();
+    };
+    $("#u-del", panel).onclick = async () => {
+      if (!confirm(t("ui.users.confirm_delete", { name: u.name }))) return;
+      try { await api.deleteUser(u.name); } catch (e) { return msg((e as Error).message); }
+      toast(t("ui.toast.deleted"));
+      if (u.name === myName()) await checkAuth();
+      else await route();
+    };
+  };
+  view.addEventListener("click", (ev) => {
+    const el = ev.target as HTMLElement;
+    if (el.closest("[data-cancel]")) close();
+    const b = el.closest("[data-edit]") as HTMLElement | null;
+    const u = b && list.find((x) => x.name === b.dataset.edit);
+    if (u) edit(u);
+  });
+}
+
+let auditFilter: { from: string; to: string; user: string } | null = null;
+
+async function auditView(): Promise<Cleanup> {
+  const now = new Date();
+  const f = auditFilter ?? { from: localDate(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6)), to: localDate(now), user: "" };
+  const users = (await api.users().catch(() => [] as UserInfo[])).map((u) => u.name);
+  view.innerHTML = `
+    <div class="page-head"><div><h1>${esc(t("ui.nav.audit"))}</h1><p class="muted">${esc(t("ui.audit.sub"))}</p></div></div>
+    <section class="panel"><form id="a-form" novalidate><div class="fields top">
+      <label class="f">${esc(t("ui.audit.from"))}<input name="from" type="date" value="${esc(f.from)}" required></label>
+      <label class="f">${esc(t("ui.audit.to"))}<input name="to" type="date" value="${esc(f.to)}" required></label>
+      <label class="f">${esc(t("ui.audit.user"))}<input name="user" list="a-users" value="${esc(f.user)}" placeholder="${esc(t("ui.audit.all_users"))}" autocapitalize="none" spellcheck="false"></label>
+      <datalist id="a-users">${users.map((u) => `<option value="${esc(u)}">`).join("")}</datalist>
+    </div><div class="actions" style="margin-top:.8rem"><button class="primary" type="submit">${esc(t("ui.audit.show"))}</button></div></form></section>
+    <section class="panel" id="a-res"><p class="muted">${esc(t("ui.loading"))}</p></section>`;
+  const form = $("#a-form") as HTMLFormElement;
+  const val = (n: string) => (form.elements.namedItem(n) as HTMLInputElement).value;
+  const load = async () => {
+    auditFilter = { from: val("from"), to: val("to"), user: val("user").trim() };
+    const r = await guard(api.audit(auditFilter.from, auditFilter.to, auditFilter.user));
+    if (!r) return;
+    $("#a-res").innerHTML = `${r.truncated ? `<div class="notice">${esc(t("ui.audit.truncated", { n: r.limit }))}</div>` : ""}
+      ${r.records.length === 0 ? `<p class="muted">${esc(t("ui.audit.none"))}</p>` : `<p class="small muted">${esc(t("ui.audit.count", { n: r.records.length }))}</p>
+      <div class="scroll-x"><table><tr><th>${esc(t("ui.audit.at"))}</th><th>${esc(t("ui.audit.user"))}</th><th>${esc(t("ui.audit.ip"))}</th><th>${esc(t("ui.audit.via"))}</th>
+        <th>${esc(t("ui.audit.op"))}</th><th>${esc(t("ui.audit.target"))}</th><th>${esc(t("ui.audit.result"))}</th></tr>
+      ${r.records.map((x: AuditRecord) => `<tr><td class="small nowrap">${dt(x.at)}</td><td class="nowrap">${esc(x.user || "—")}</td><td class="small">${esc(x.ip || "—")}</td><td class="small">${esc(viaLabel(x.via))}</td>
+        <td>${esc(t(x.op))}</td><td class="small">${esc(x.target || "")}</td>
+        <td>${x.ok ? `<span class="tag ok">${esc(t("ui.audit.ok"))}</span>` : `<span class="tag err">${esc(t("ui.audit.failed"))}</span>`}${x.detail ? `<div class="small muted">${esc(msgText(x.detail))}</div>` : ""}</td></tr>`).join("")}
+      </table></div>`}`;
+  };
+  form.onsubmit = (ev) => { ev.preventDefault(); void load(); };
+  await load();
+}
+
+// ---- login state and live connection ------------------------------------------------
+
+let stopWS: (() => void) | null = null;
+// Why there is no session: "no_accounts" (show how to create the first
+// admin), "unreachable" or "" (show the login form).
+let anonReason = "";
+
+function updateUser() {
+  const u = me?.user;
+  document.getElementById("nav-user")!.hidden = !u;
+  document.getElementById("nav-admin")!.hidden = !isAdmin() || !u;
+  if (u) {
+    document.getElementById("nav-user-name")!.textContent = u.display_name || u.name;
+    document.getElementById("nav-user-role")!.textContent = t(u.role === "admin" ? "ui.role.admin" : "ui.role.user");
+  }
+}
+
+// startLive loads the status and opens the WebSocket once logged in.
+async function startLive() {
+  try {
+    status = await api.status(true);
+    live = status.live ?? [];
+  } catch { /* shown as reconnecting */ }
+  updateNav();
+  if (stopWS) return;
+  stopWS = connectWS(onWS, (up) => {
+    connected = up;
+    updateNav();
+    if (!up) api.me(true).catch((e) => { if (e instanceof ApiError && e.status === 401) void checkAuth(); });
+  }, () => { stopWS = null; void checkAuth(); });
+}
+
+function stopLive() {
+  stopWS?.();
+  stopWS = null;
+  status = null; live = []; events = []; injEvents = [];
+}
+
+// checkAuth asks the server who is logged in and shows the matching page:
+// the login page, the password change required by an admin, or the
+// requested page.
+let checking: Promise<void> | null = null;
+function checkAuth(): Promise<void> {
+  checking ??= doCheckAuth().finally(() => { checking = null; });
+  return checking;
+}
+async function doCheckAuth() {
+  try {
+    me = await api.me();
+    anonReason = "";
+  } catch (e) {
+    me = null;
+    anonReason = e instanceof ApiError ? (e.id === "err.auth.no_accounts" ? "no_accounts" : "") : "unreachable";
+  }
+  updateUser();
+  if (me && !me.user?.must_change) await startLive();
+  else stopLive();
+  await route();
+}
+
+async function logout() {
+  await api.logout().catch(() => {});
+  me = null;
+  anonReason = "";
+  stopLive();
+  updateUser();
+  await route();
+}
+
 // ---- boot -------------------------------------------------------------------------
 
 async function boot() {
@@ -877,13 +1314,11 @@ async function boot() {
   translateStatic();
   $$("[data-lang]", document).forEach((b) => (b.onclick = () => switchLang(b.dataset.lang as Lang)));
   window.addEventListener("hashchange", route);
-  try {
-    status = await api.status();
-    live = status.live ?? [];
-  } catch { /* shown as reconnecting */ }
-  updateNav();
-  await route();
-  connectWS(onWS, (up) => { connected = up; updateNav(); });
+  document.getElementById("logout")!.onclick = () => void logout();
+  // A request refused because the session ended (or the password must be
+  // changed first) brings back the login or password page.
+  setAuthHandler(() => void checkAuth());
+  await checkAuth();
 }
 
 boot();
