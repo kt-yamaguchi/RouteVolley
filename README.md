@@ -21,9 +21,10 @@ The method follows the ideas of [RFC 7747](https://www.rfc-editor.org/rfc/rfc774
 - Results can be exported as CSV / JSON
 - Route injection (F-18): advertises up to 2 million routes to the DUT and holds them until you stop, with no traffic and no measurement
 - Login with local accounts (admin / user), temporary accounts with expiry dates, API tokens, an operation log, and HTTPS (F-19)
+- Port settings (F-20): the VLAN and the IPv4/IPv6 addresses of ports A and B are set by RouteVolley from the Web UI, the API or the command line
 - The Web UI and the command-line tools are available in English (default) and Japanese
 
-> **Status:** Phases 1–4 of the design document, route injection (F-18) and login with accounts (F-19) are implemented. After the first version, some parts that had been written from scratch
+> **Status:** Phases 1–4 of the design document, route injection (F-18), login with accounts (F-19) and port settings (F-20) are implemented. After the first version, some parts that had been written from scratch
 > (loading the XDP program, YAML, WebSocket, charts) were replaced with the libraries named in the design document.
 > Functions have been checked in the development environment. Still to do: running the new XDP program on a real kernel,
 > performance on real NICs (2 million packets/s), and verification against real routers (phase 5).
@@ -59,16 +60,7 @@ To run it under systemd, use `deploy/routevolley.service`.
 
 ### 1. Prepare the tester
 
-Configure the addresses used in the test settings on the port A and port B interfaces. RouteVolley checks that they are configured and reports an error if they are not.
-
-```sh
-sudo ip addr add 192.0.2.1/30 dev ens1f0          # port A
-sudo ip -6 addr add 2001:db8:a::1/64 dev ens1f0
-sudo ip addr add 198.51.100.1/30 dev ens1f1       # port B
-sudo ip -6 addr add 2001:db8:b::1/64 dev ens1f1
-```
-
-The system configuration (`/etc/routevolley/config.yaml`) names the interfaces and the CPUs to use. See `deploy/config.example.yaml` for an example.
+The system configuration (`/etc/routevolley/config.yaml`) names the interfaces of ports A and B and the CPUs to use. See `deploy/config.example.yaml` for an example.
 
 ```yaml
 web:
@@ -81,6 +73,12 @@ cpu:
   tx_cores: [2, 3]
   rx_cores: [4, 5]
 ```
+
+RouteVolley sets the VLAN and the addresses of ports A and B itself (see "Port settings (F-20)"). Before the first start:
+
+- Take the two ports out of netplan / systemd-networkd (delete their entries from `/etc/netplan/*.yaml` and run `sudo netplan apply`), so that they do not overwrite the port settings. RouteVolley never edits netplan, and warns if systemd-networkd still manages a port
+- Do not use the management interface as port A or B. RouteVolley refuses to start if a port has a default route or the Web UI listen address
+- Addresses already on the ports (for example set with `ip addr add` for an earlier version) are taken over at the first start. Otherwise, set them on "Port settings" or with `routevolley port set`
 
 ### 2. Prepare the DUT (prerequisites in chapter 2 of the design document)
 
@@ -154,7 +152,7 @@ Stopping while advertising cuts the UPDATE stream at a message boundary and then
 | --- | --- | --- |
 | Address family | IPv4 and IPv6 | `ipv4` / `ipv6` / `both` |
 | BGP | local AS 65001, DUT AS 65000, active, hold 90 s, keepalive 30 s, Extended Message auto, separate sessions | Same items as the test settings. The router ID is required |
-| Port A | — | IPv4 and IPv6 addresses with prefix length. Used as NEXT_HOP (IPv6 must be a global address). The tool checks that they are configured on port A, but does not set them |
+| Port A addresses | — | Not part of the injection settings: taken from the port settings (see "Port settings (F-20)"). Used as NEXT_HOP (IPv6: the global address) |
 | Routes (per family) | 100,000 each, increment, start 1.0.0.0 / 2400:: | Up to 2,000,000 in total |
 | Generation | Increment | **Increment:** /24 (IPv4) or /48 (IPv6) prefixes back to back from the start address, which must be on that boundary. **Internet distribution:** prefix lengths in the ratio of the Internet routing table |
 | Min / max prefix length | /16–/24 (IPv4), /29–/48 (IPv6) | Internet distribution only. Allowed: /8–/32, /16–/64 |
@@ -176,8 +174,7 @@ Example settings (`inject.json`, the same format as `GET /api/inject/config`):
 ```json
 {
   "family": "both",
-  "port_a": {"ipv4": "192.0.2.1/30", "ipv6": "2001:db8::1/64"},
-  "bgp": {"local_as": 65001, "peer_as": 65000, "peer4": "192.0.2.2", "peer6": "2001:db8::2", "router_id": "192.0.2.1"},
+  "bgp": {"local_as": 65001, "peer_as": 65000, "peer4": "192.0.2.2", "peer6": "2001:db8:a::2", "router_id": "192.0.2.1"},
   "ipv4": {"count": 900000, "method": "internet", "start": "1.0.0.0", "min_len": 16, "max_len": 24},
   "ipv6": {"count": 200000, "method": "internet", "start": "2400::", "min_len": 29, "max_len": 48},
   "attrs": {"communities": "65001:100 no-export", "large_communities": "65001:1:2", "as_path": "65010 4200000000"},
@@ -194,7 +191,75 @@ sudo routevolley inject -c /etc/routevolley/config.yaml -f inject.json  # settin
 
 It prints the address ranges and the AS_PATH, then the events (session up, advertisement done, …). Press Ctrl-C to run the stop action
 (press it again to quit without finishing it). The exit code is 1 if injection stopped because of an error. Add `-lang ja` for Japanese.
-Only the port A interface name is taken from the system configuration (`-c`); the BGP settings and addresses come from the injection settings.
+The port A interface comes from the system configuration (`-c`) and its addresses from the port settings; the BGP settings come from the injection settings.
+
+## Port settings (F-20)
+
+RouteVolley manages the VLAN and the addresses of ports A and B. Tests and route injection take the tester's addresses from these port settings;
+the test settings keep only the DUT side (gateways and BGP peers). Admins and users can both change the port settings, and every change is written to the operation log.
+
+| Item | Values |
+| --- | --- |
+| VLAN | None (untagged) or 1–4094. With a VLAN, the addresses go on the VLAN subinterface `<interface>.<VLAN ID>` (for example `ens1f0.100`), which RouteVolley creates |
+| IPv4 | One address with prefix length, or none |
+| IPv6 | One global address with prefix length, or none. The IPv6 link-local address is left as it is |
+
+The interface names come from the system configuration and are only shown.
+
+### Changing the port settings
+
+"Port settings" in the side menu shows the settings of each port next to the actual state of the interfaces (addresses, link, speed, MAC, rx-vlan-offload) and lists any differences.
+"Apply" asks for confirmation (communication on the port may be interrupted briefly), applies the settings at once and shows what was changed.
+From the command line, for example when the Web UI cannot be reached:
+
+```sh
+sudo routevolley port show -c /etc/routevolley/config.yaml
+sudo routevolley port set -c /etc/routevolley/config.yaml a -ipv4 192.0.2.1/30 -ipv6 2001:db8:a::1/64
+sudo routevolley port set -c /etc/routevolley/config.yaml b -vlan 200 -ipv6 none
+```
+
+Options that are not given keep their values; `none` removes the VLAN or the address.
+While a test or route injection is running, the port settings cannot be changed (the Apply buttons are disabled, the API returns 409 and the CLI reports an error).
+
+Applying the settings of a port:
+
+- removes every other IPv4 and IPv6 address (except the IPv6 link-local address) and adds the configured ones (IPv6 without duplicate address detection)
+- creates or deletes the VLAN subinterface. RouteVolley records the subinterfaces it created in `ports.json` and deletes only those
+- sets the interfaces up, and turns IPv6 router advertisements and autoconfiguration off (`accept_ra=0`, `autoconf=0`)
+- never changes the routing table
+
+The settings are kept in `<data_dir>/ports.json` (mode 0600). `serve`, `run` and `inject` apply them at start, and every test and route injection applies them again when it starts,
+so the ports come back after a reboot, or after fakedut or `testenv/setup.sh` recreated their veths. If applying fails when `serve` starts, it starts anyway and shows a warning on "Port settings".
+
+### Checks
+
+RouteVolley does not start, and does not touch the port, if a port:
+
+- has a default route (an IPv6 default route learned from a router advertisement is only a warning)
+- has the Web UI listen address
+- is a loopback interface
+- is a member of a bond or a bridge
+- has a VLAN subinterface that RouteVolley did not create
+
+An address is refused if its subnet overlaps another subnet on the host or the subnet of the other port, or if it is a loopback, multicast, link-local or unspecified address, or the network or broadcast address of its subnet.
+
+Tests and route injection check their settings against the port settings: each address family in use needs an address on the port (port B for probes, port A for BGP and NEXT_HOP),
+and the gateway must be in port B's subnet. A BGP peer outside port A's subnet is only a warning. The result (`meta.json`) records the port settings that were used (`ports`).
+
+### VLAN and probes
+
+With AF_XDP, probes are sent and received on the physical interface with the 802.1Q tag in the frame (78 / 98 bytes with FCS for IPv4 / IPv6, instead of 74 / 94).
+The XDP program hands only probes with the port's VLAN ID to AF_XDP; every other frame goes to the kernel, which delivers it to the VLAN subinterface (BGP, ARP, ND).
+XDP cannot see tags that the NIC has already removed, so when a test with a VLAN starts, RouteVolley turns **rx-vlan-offload** off on port A (ethtool), writes that to the event log and the result,
+and **leaves it off** after the test. If the NIC cannot turn it off, the test stops with an error; use the `afpacket` driver for port A in that case.
+With AF_PACKET, probes go through the VLAN subinterface and the kernel adds and removes the tag. QinQ is not supported.
+
+### Upgrading from an earlier version
+
+Earlier versions kept the tester's addresses in the test settings, the route injection settings and the profiles (`port_a.ipv4`, `port_b.ipv6`, …). They are ignored when loaded.
+At the first start, `ports.json` is created from the addresses that the ports have at that moment: permanent addresses are preferred, and if a port still has several of one family, the first one is used
+and a warning lists the others (they are removed the next time the settings are applied, which includes the start of a test or route injection).
+Take the ports out of netplan as described in "Prepare the tester".
 
 ## Accounts and login (F-19)
 
@@ -298,7 +363,7 @@ Requests that use the session cookie must come from the Web UI's own origin (the
 
 ### Operation log
 
-Logins (successful and failed), logouts, account changes, password changes and resets, API tokens issued and deleted, tests started and aborted, test settings and profiles saved and deleted, and results deleted
+Logins (successful and failed), logouts, account changes, password changes and resets, API tokens issued and deleted, tests started and aborted, test settings and profiles saved and deleted, results deleted, and port settings changed
 are written to `<data_dir>/audit/YYYY-MM.jsonl` (one JSON object per line: time, user name, client address, how, operation as a message ID, target such as the test ID, success or failure).
 **Route injection (start, stop, saving its settings) is not recorded.** Records older than `auth.audit_retention_days` are deleted once a day.
 Admins read the log on "Operation log", choosing the period and the user (`GET /api/audit?from=YYYY-MM-DD&to=YYYY-MM-DD&user=NAME`).
@@ -321,10 +386,15 @@ There are two environments for checking functions without real hardware. In both
 ```sh
 sudo apt install frr iproute2
 sudo testenv/setup.sh up        # FRR (AS65000) in netns rv-dut, rvA / rvB on the tester side
+sudo routevolley port set -c testenv/config.yaml a -ipv4 192.0.2.1/30 -ipv6 2001:db8:a::1/64     # tester addresses (once)
+sudo routevolley port set -c testenv/config.yaml b -ipv4 198.51.100.1/30 -ipv6 2001:db8:b::1/64
 sudo routevolley run -c testenv/config.yaml -t testenv/test-frr.json
 sudo testenv/setup.sh status    # BGP state and the number of routes in the DUT's FIB
 sudo testenv/setup.sh down
 ```
+
+`setup.sh up -vlan 100` puts the DUT side on VLAN 100 (`dutA.100`, `dutB.100`); add `-vlan 100` to both `port set` commands.
+The script does not set the tester's addresses. The veths are new after every `up`, and RouteVolley sets the addresses again when a test starts.
 
 ### fakedut (a software DUT that does not need FRR)
 
@@ -338,7 +408,12 @@ sudo bin/fakedut -default                         # with a default route (pre-ch
 sudo bin/fakedut -reject 1000                     # do not install 1 route in every 1000 (unreached prefixes, V-06)
 sudo bin/fakedut -net-a 203.0.113.0/30            # on hosts where 192.0.2.0/30 is already in use
 sudo bin/fakedut -show-attrs                      # log received path attributes and the number of routes per prefix length (route injection)
+sudo bin/fakedut -vlan 100                        # DUT side on VLAN 100 (set VLAN 100 on both tester ports)
+sudo bin/fakedut -net-a6 2001:db8:1a::/64 -net-b6 2001:db8:1b::/64   # other IPv6 subnets
 ```
+
+fakedut does not set the tester's addresses: set them in the port settings (it logs the `routevolley port set` commands for its subnets).
+fakedut recreates its veths at every start; RouteVolley sets the addresses again when a test or route injection starts.
 
 ## Test results
 
@@ -346,7 +421,7 @@ Results are saved in `<data_dir>/results/<test ID>/` (test IDs look like `202612
 
 | File | Contents |
 | --- | --- |
-| meta.json | Test conditions, tool version, NIC and AF_XDP mode, start and end times, end reason, key metrics, BGP and probe statistics, who started and who aborted the test (`started_by`, `stopped_by`) |
+| meta.json | Test conditions, port settings used (`ports`: VLAN, addresses, rx-vlan-offload), tool version, NIC and AF_XDP mode, start and end times, end reason, key metrics, BGP and probe statistics, who started and who aborted the test (`started_by`, `stopped_by`) |
 | arrivals.bin | Per prefix ID: first and last arrival (ns from T0, -1 if never reached) and receive count. `RVA1` + count (uint32) + fixed 20-byte records (little-endian) |
 | curve.csv | Cumulative curve in 10 ms steps: `elapsed_ms, reached, reached_ratio, reached_v4, reached_ratio_v4, reached_v6, reached_ratio_v6` |
 | events.log | BGP events, state changes and warnings, in English (prefixed with `[T0+seconds]` after T0) |
@@ -385,6 +460,8 @@ Admin-only APIs return 403 to users, and so does every API (except changing the 
 | POST | /api/inject/start | Start route injection (current settings if the body is empty). 409 while a test is running |
 | POST | /api/inject/stop | Stop route injection with the stop action of its settings (`?force=1` when another user started it) |
 | GET | /api/inject/status | Route injection state, counters and BGP sessions (also pushed on the WebSocket every second as `inject`) |
+| GET | /api/ports | Port settings and the actual state of the interfaces (`supported`, `ports`: settings, physical and VLAN interface, differences; `warnings`) |
+| PUT | /api/ports/{port} | Change and apply the settings of port `a` or `b` (`{"vlan": 0, "ipv4": "192.0.2.1/30", "ipv6": ""}`; 0 and "" mean none). Returns the changes and the new state. 409 while a test or route injection is running |
 | POST | /api/auth/login | Log in (`{"user","password"}`; sets the session cookie). Needs this site's `Origin` header |
 | POST | /api/auth/logout | Log out |
 | GET | /api/auth/me | The logged-in user (`auth_disabled` when login is disabled) |
@@ -425,6 +502,7 @@ internal/audit/     operation log (monthly JSON Lines files, retention)
 internal/webtls/    HTTPS certificate (the configured one, or a self-signed one kept in the data directory)
 internal/config/    system configuration (YAML, go.yaml.in/yaml/v3), test settings
 internal/i18n/      message catalog (locales/en.json, locales/ja.json) and formatting of messages
+internal/netcfg/    port settings (ports.json, checks, applying them with netlink, VLAN subinterfaces, ethtool)
 web/                Web UI (src: TypeScript, static: HTML/CSS, dist: built files). Charts by Apache ECharts
 testenv/            test environments (netns + FRR, fakedut)
 deploy/             example configuration, systemd unit
@@ -448,7 +526,6 @@ The table lists the parts that were kept and the other differences.
 | Packet I/O | AF_XDP | AF_XDP, plus AF_PACKET as a fallback | So that functions can be checked where AF_XDP is not available. Does not meet the performance target (a warning is recorded) |
 | Time source | CLOCK_MONOTONIC | Go's monotonic clock (CLOCK_MONOTONIC), ns since the process started | Every event is recorded with the same time source, as in the design. tx_time_ns uses this value too |
 | Reverse lookup from destination | For matching when the payload is corrupted | Checks that the destination equals the probe address of the prefix that prefix_id points to; mismatches are counted as "invalid" | Achieves the same goal without a reverse lookup table of 2 million entries |
-| Interface addresses | — | Not configured by the tool. It checks that they are configured, and if not, reports an error with an `ip addr add` example | To avoid changing the tester's network settings without asking |
 | BGP sessions | — | Established for each test and closed with Cease after Finishing (withdrawal and waiting time) | Matches the state diagram (Waiting for BGP → … → Finishing → Idle) |
 | Late sending | Late if a period's probes cannot all be sent within the period | Late if sending ends more than 1% of the period (at least 1 ms) after the end of the period | So that tiny scheduling jitter (around 0.1 ms) is not counted as late |
 | API | Table in chapter 11 | Added: `DELETE /api/tests/{id}`, `POST /api/config/validate`, `GET /api/tests/{id}/unreached`, `/events`, `/api/system` | Needed by the Web UI |
@@ -467,6 +544,12 @@ The table lists the parts that were kept and the other differences.
 | `routevolley user` must-change | Accounts created or reset by an admin change the password at the first login | CLI: not for admin accounts (the admin typed the password on the tester), yes for user accounts; `-must-change` / `-no-must-change` override | Agreed with the user |
 | User names | — | 1–32 characters of a-z, 0-9, `.`, `_`, `-`, starting with a letter or digit; cannot be changed | Names appear in URLs and in the operation log; a fixed name keeps the log unambiguous |
 | Self-signed certificate | Made and kept in the data directory | Valid 825 days, made again within 30 days of expiry or when the listen address is not covered | 825 days is the longest macOS/iOS accept for a certificate a user trusts |
+| Port settings: default route on a port | A port with a default route is refused | An IPv6 default route learned from a router advertisement (`proto ra`) is only a warning; applying the settings turns router advertisements off | Such a route appears on any port whose link carries router advertisements, and it expires by itself. A configured default route still stops the start |
+| Port settings: applying at start | Applied again at start | If applying fails, `serve` starts with a warning (the checks above still stop it). `run` and `inject` also apply them at start | Agreed with the user |
+| Port settings: first start | Take over the current addresses | Permanent addresses are preferred; if several remain, the first one is used and a warning lists the others | Agreed with the user |
+| rx-vlan-offload | Turned off for VLAN probes and recorded | Left off after the test | Agreed with the user |
+| Port settings while busy | 409 while a test or route injection runs | Also between processes: a lock file `<data_dir>/ports.lock` is shared by running tests and injections (also from the CLI) and taken exclusively for a change | `routevolley port set` must not change a port under a test started by `serve`, and the other way round |
+| Port settings on other OSes | — | On systems other than Linux (macOS for development) the settings are saved but not applied | So that the Web UI can be checked on macOS |
 | Route injection: placing prefixes (internet distribution) | After shuffling, each prefix goes to the next aligned address after the previous one | Each prefix goes to the lowest free aligned block; gaps left by alignment are filled by later prefixes | Placing after the previous prefix wastes the gaps: 1 million IPv4 routes of /16–/24 would use 83% of the usable space instead of 55%, and a minimum of /8 would not fit at all. Agreed with the user |
 
 ## What has been checked in development
@@ -535,6 +618,12 @@ Checked for login and accounts (2026-12-12, on macOS):
 - `routevolley user add/list/disable` and `serve` over HTTPS with a self-signed certificate; login, token and the operation log with curl
 - In Chrome with sample results, in English and Japanese: the login page and its error, the instructions when there are no accounts, adding an account, the forced password change at the first login, API tokens, the operation log, and who started and aborted tests on the result list, details and comparison
 
+Checked for port settings (2026-12-12, on macOS; not yet on Linux):
+
+- `go vet ./...` for Linux and macOS, `go test ./...` and `make web`. Unit tests: parsing and checking the settings (address kinds, network and broadcast addresses, overlaps), the safety checks, the plan of changes (deletions before additions, only VLAN subinterfaces RouteVolley created), taking over the current addresses, `ports.json` and its lock, the manager with a simulated kernel, probe frames with a VLAN tag, the API (including 409 while busy and the operation log), and test and injection settings without tester addresses (old fields ignored)
+- Benchmarks: building a probe and handling a received probe with a VLAN tag allocate no memory and are as fast as without
+- `routevolley port show` / `port set` (saved only, as on macOS), and in Chrome in English and Japanese: "Port settings" (confirmation, saving, an overlap error), the port summaries on "Test settings" and "Route injection", and result details with and without recorded port settings
+
 ## Items to verify on real hardware
 
 ### Phase 1 (AF_XDP performance)
@@ -579,6 +668,16 @@ Checked for login and accounts (2026-12-12, on macOS):
 - [ ] HTTPS with the self-signed certificate: the fingerprint logged at start matches the browser's; the same certificate is used after a restart
 - [ ] Disabling an account with `routevolley user disable` while `serve` runs logs the user out of the Web UI at once
 - [ ] Old results (without `started_by`) are shown as before
+
+### Port settings (F-20)
+
+- [ ] `sudo go test ./internal/probe -run XDPFilter -v` passes, including `XDPFilterVLAN` (only probes with the port's VLAN ID go to AF_XDP)
+- [ ] On the test machine with fakedut: the first start creates `ports.json` from the current addresses; `port set` and "Port settings" change the addresses (check with `ip addr`); a test runs to the end
+- [ ] `fakedut -vlan 100` with VLAN 100 on both ports: a test runs to the end with AF_XDP (the event log says rx-vlan-offload was turned off) and with the `afpacket` driver; removing the VLAN deletes the subinterfaces
+- [ ] The Apply button is disabled and `PUT /api/ports/a` and `routevolley port set` are refused while a test or route injection runs
+- [ ] Starting with a port that has a default route stops with an error and leaves the port unchanged (use a veth, never the management interface)
+- [ ] After a reboot, the settings are applied again when `serve` starts; a port still managed by netplan shows the warning
+- [ ] With a real NIC and DUT: VLAN probes with AF_XDP zero-copy (ixgbe), rx-vlan-offload turned off on port A, and the DUT on VLAN subinterfaces
 
 ## License
 
