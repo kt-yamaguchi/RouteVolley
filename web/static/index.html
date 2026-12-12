@@ -19,7 +19,18 @@
     <a href="#/run" data-nav="run" data-i18n="ui.nav.run">Run test</a>
     <a href="#/inject" data-nav="inject" data-i18n="ui.nav.inject">Route injection</a>
     <a href="#/results" data-nav="results" data-i18n="ui.nav.results">Results</a>
+    <div class="nav-admin" id="nav-admin" hidden>
+      <div class="nav-group" data-i18n="ui.nav.admin">Administration</div>
+      <a href="#/users" data-nav="users" data-i18n="ui.nav.users">Accounts</a>
+      <a href="#/audit" data-nav="audit" data-i18n="ui.nav.audit">Operation log</a>
+    </div>
     <div class="side-foot">
+      <div class="nav-user" id="nav-user" hidden>
+        <div class="who"><span id="nav-user-name"></span> <span id="nav-user-role" class="muted small"></span></div>
+        <a href="#/password" data-nav="password" data-i18n="ui.nav.password">Change password</a>
+        <a href="#/tokens" data-nav="tokens" data-i18n="ui.nav.tokens">API tokens</a>
+        <button type="button" id="logout" class="nav-logout" data-i18n="ui.nav.logout">Log out</button>
+      </div>
       <div class="lang-switch" role="group" aria-label="Display language" data-i18n-label="ui.nav.lang">
         <button type="button" data-lang="en" lang="en" aria-pressed="true">English</button><button type="button" data-lang="ja" lang="ja" aria-pressed="false">日本語</button>
       </div>
