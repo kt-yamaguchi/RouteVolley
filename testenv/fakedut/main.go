@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/kt-yamaguchi/routevolley/internal/bgp"
+	"github.com/kt-yamaguchi/routevolley/internal/netcfg"
 )
 
 var (
@@ -97,43 +98,43 @@ func main() {
 	log.SetFlags(log.Ltime | log.Lmicroseconds)
 	runtime.LockOSThread() // this goroutine moves into the DUT namespace
 
-	root, err := newNL()
+	root, err := netcfg.OpenNL()
 	must(err)
-	root.deleteLink(*testerA)
-	root.deleteLink(*testerB)
-	must(root.createVeth(*testerA, "dutA"))
-	must(root.createVeth(*testerB, "dutB"))
+	root.DeleteLink(*testerA)
+	root.DeleteLink(*testerB)
+	must(root.CreateVeth(*testerA, "dutA"))
+	must(root.CreateVeth(*testerB, "dutB"))
 	idx := func(n string) int { i, err := net.InterfaceByName(n); must(err); return i.Index }
 	ta, tb, da, db := idx(*testerA), idx(*testerB), idx("dutA"), idx("dutB")
 	if !*noTester {
 		for _, p := range only(plan.testerA) {
-			must(root.addAddr(ta, p))
+			must(root.AddAddr(ta, p))
 		}
 		for _, p := range only(plan.testerB) {
-			must(root.addAddr(tb, p))
+			must(root.AddAddr(tb, p))
 		}
 	}
-	must(root.up(ta))
-	must(root.up(tb))
+	must(root.Up(ta))
+	must(root.Up(tb))
 	macA, _ := net.InterfaceByName(*testerA)
 
 	must(syscall.Unshare(syscall.CLONE_NEWNET))
 	nsfd, err := syscall.Open(fmt.Sprintf("/proc/self/task/%d/ns/net", syscall.Gettid()), syscall.O_RDONLY, 0)
 	must(err)
-	must(root.setNS(da, nsfd))
-	must(root.setNS(db, nsfd))
-	ns, err := newNL()
+	must(root.SetNS(da, nsfd))
+	must(root.SetNS(db, nsfd))
+	ns, err := netcfg.OpenNL()
 	must(err)
 	da, db = idx("dutA"), idx("dutB")
-	must(ns.up(1)) // lo
+	must(ns.Up(1)) // lo
 	for _, p := range only(plan.dutA) {
-		must(ns.addAddr(da, p))
+		must(ns.AddAddr(da, p))
 	}
 	for _, p := range only(plan.dutB) {
-		must(ns.addAddr(db, p))
+		must(ns.AddAddr(db, p))
 	}
-	must(ns.up(da))
-	must(ns.up(db))
+	must(ns.Up(da))
+	must(ns.Up(db))
 	dutA, _ := net.InterfaceByIndex(da)
 
 	f := newFIB()
