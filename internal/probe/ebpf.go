@@ -32,49 +32,75 @@ const (
 // probeXDPInstructions returns the XDP program: UDP to dport carrying the
 // probe magic is redirected to the AF_XDP socket of the receive queue;
 // everything else (BGP/TCP, ARP, ND, ...) goes to the kernel with XDP_PASS.
-// noSocket is the action when the queue has no socket in the map (XDP_PASS
-// in production; tests use XDP_DROP to see that the redirect was reached).
-func probeXDPInstructions(dport uint16, noSocket int32) asm.Instructions {
+// With vlan > 0 only probes with one 802.1Q tag of that VLAN ID are
+// redirected (untagged probes and other VLANs pass); with vlan 0 only
+// untagged probes are. noSocket is the action when the queue has no socket
+// in the map (XDP_PASS in production; tests use XDP_DROP to see that the
+// redirect was reached).
+func probeXDPInstructions(dport uint16, vlan int, noSocket int32) asm.Instructions {
 	port := int32(htons(dport))                                                // loaded as little-endian u16
 	magic := int32(binary.LittleEndian.Uint32([]byte{0x42, 0x47, 0x50, 0x43})) // "BGPC"
 	const (
 		ctx, data, end, p, v = asm.R6, asm.R2, asm.R3, asm.R4, asm.R5
 	)
-	return asm.Instructions{
+	l2 := int16(EthLen) // offset of the IP header
+	insns := asm.Instructions{
 		asm.Mov.Reg(ctx, asm.R1),
 		asm.LoadMem(data, asm.R1, xdpMdData, asm.Word),
 		asm.LoadMem(end, asm.R1, xdpMdDataEnd, asm.Word),
-		asm.Mov.Reg(p, data),
-		asm.Add.Imm(p, EthLen),
-		asm.JGT.Reg(p, end, "pass"),
-		asm.LoadMem(v, data, 12, asm.Half),
+	}
+	if vlan > 0 {
+		// one 802.1Q tag with the VLAN ID (TCI loaded as little-endian u16:
+		// the VLAN ID bits are 0xff0f)
+		l2 += VLANTagLen
+		insns = append(insns,
+			asm.Mov.Reg(p, data),
+			asm.Add.Imm(p, int32(l2)),
+			asm.JGT.Reg(p, end, "pass"),
+			asm.LoadMem(v, data, 12, asm.Half),
+			asm.JNE.Imm(v, int32(htons(etherTypeVLAN)), "pass"),
+			asm.LoadMem(v, data, 14, asm.Half),
+			asm.And.Imm(v, 0xff0f),
+			asm.JNE.Imm(v, int32(htons(uint16(vlan))), "pass"),
+		)
+	} else {
+		insns = append(insns,
+			asm.Mov.Reg(p, data),
+			asm.Add.Imm(p, EthLen),
+			asm.JGT.Reg(p, end, "pass"),
+		)
+	}
+	payV4 := l2 + IPv4HdrLen + UDPHdrLen
+	payV6 := l2 + IPv6HdrLen + UDPHdrLen
+	return append(insns,
+		asm.LoadMem(v, data, l2-2, asm.Half),
 		asm.JEq.Imm(v, int32(htons(0x0800)), "v4"),
 		asm.JEq.Imm(v, int32(htons(0x86dd)), "v6"),
 		asm.Ja.Label("pass"),
 
 		// IPv4 without options, UDP to dport, payload starting with the magic
 		asm.Mov.Reg(p, data).WithSymbol("v4"),
-		asm.Add.Imm(p, payloadOffV4+4),
+		asm.Add.Imm(p, int32(payV4)+4),
 		asm.JGT.Reg(p, end, "pass"),
-		asm.LoadMem(v, data, EthLen, asm.Byte),
+		asm.LoadMem(v, data, l2, asm.Byte),
 		asm.JNE.Imm(v, 0x45, "pass"),
-		asm.LoadMem(v, data, EthLen+9, asm.Byte),
+		asm.LoadMem(v, data, l2+9, asm.Byte),
 		asm.JNE.Imm(v, 17, "pass"),
-		asm.LoadMem(v, data, EthLen+IPv4HdrLen+2, asm.Half),
+		asm.LoadMem(v, data, l2+IPv4HdrLen+2, asm.Half),
 		asm.JNE.Imm(v, port, "pass"),
-		asm.LoadMem(v, data, payloadOffV4, asm.Word),
+		asm.LoadMem(v, data, payV4, asm.Word),
 		asm.JNE.Imm(v, magic, "pass"),
 		asm.Ja.Label("redirect"),
 
 		// IPv6 with UDP as the next header
 		asm.Mov.Reg(p, data).WithSymbol("v6"),
-		asm.Add.Imm(p, payloadOffV6+4),
+		asm.Add.Imm(p, int32(payV6)+4),
 		asm.JGT.Reg(p, end, "pass"),
-		asm.LoadMem(v, data, EthLen+6, asm.Byte),
+		asm.LoadMem(v, data, l2+6, asm.Byte),
 		asm.JNE.Imm(v, 17, "pass"),
-		asm.LoadMem(v, data, EthLen+IPv6HdrLen+2, asm.Half),
+		asm.LoadMem(v, data, l2+IPv6HdrLen+2, asm.Half),
 		asm.JNE.Imm(v, port, "pass"),
-		asm.LoadMem(v, data, payloadOffV6, asm.Word),
+		asm.LoadMem(v, data, payV6, asm.Word),
 		asm.JNE.Imm(v, magic, "pass"),
 
 		// bpf_redirect_map(&rv_xsks, ctx->rx_queue_index, noSocket)
@@ -86,7 +112,7 @@ func probeXDPInstructions(dport uint16, noSocket int32) asm.Instructions {
 
 		asm.Mov.Imm(asm.R0, xdpPass).WithSymbol("pass"),
 		asm.Return(),
-	}
+	)
 }
 
 // xdpFilter is the loaded XSKMAP and XDP program (not yet attached).
@@ -95,7 +121,7 @@ type xdpFilter struct {
 	prog *ebpf.Program
 }
 
-func loadXDPFilter(queues int, dport uint16, noSocket int32) (*xdpFilter, error) {
+func loadXDPFilter(queues int, dport uint16, vlan int, noSocket int32) (*xdpFilter, error) {
 	m, err := ebpf.NewMap(&ebpf.MapSpec{
 		Name:       xsksMapSymbol,
 		Type:       ebpf.XSKMap,
@@ -106,7 +132,7 @@ func loadXDPFilter(queues int, dport uint16, noSocket int32) (*xdpFilter, error)
 	if err != nil {
 		return nil, i18n.New("err.probe.xskmap_create", "err", err)
 	}
-	insns := probeXDPInstructions(dport, noSocket)
+	insns := probeXDPInstructions(dport, vlan, noSocket)
 	if err := insns.AssociateMap(xsksMapSymbol, m); err != nil {
 		m.Close()
 		return nil, err

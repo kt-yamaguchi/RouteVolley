@@ -152,7 +152,7 @@ func bench(txIf, rxIf, family string, rate, duration, workers int, txc, rxc []in
 	defer tx.Close()
 	fmt.Println(tr("bench.ports", "rx", fmt.Sprintf("%+v", rx.Info()), "tx", fmt.Sprintf("%+v", tx.Info())))
 	fmt.Println(tr("bench.start", "prefixes", tbl.Len(), "v4", n4, "v6", n6, "duration", duration))
-	arr := probe.NewArrivals(tbl, port)
+	arr := probe.NewArrivals(tbl, port, 0)
 	arr.Arm(testID, probe.PhaseMeasure)
 	rcv := probe.StartReceiver(rx, arr, rxc)
 	t0 := clock.Now()

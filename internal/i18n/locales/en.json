@@ -260,6 +260,7 @@
  "err.probe.afxdp_socket": "Cannot create an AF_XDP socket: {err}",
  "err.probe.bad_mac": "Invalid MAC address",
  "err.probe.bad_src": "Invalid source address",
+ "err.probe.bad_vlan": "Invalid VLAN ID for probe frames: {vlan}",
  "err.probe.cpu_pin": "Failed to pin to CPU {cpu}: {err}",
  "err.probe.cpu_too_large": "CPU number is too large",
  "err.probe.interface_down": "Interface {name} is down",

@@ -260,6 +260,7 @@
  "err.probe.afxdp_socket": "AF_XDPソケットを作れません: {err}",
  "err.probe.bad_mac": "MACアドレスが不正です",
  "err.probe.bad_src": "送信元アドレスが不正です",
+ "err.probe.bad_vlan": "プローブのフレームの VLAN ID が正しくありません: {vlan}",
  "err.probe.cpu_pin": "CPU {cpu} への割り当てに失敗しました: {err}",
  "err.probe.cpu_too_large": "CPU番号が大きすぎます",
  "err.probe.interface_down": "インターフェース {name} がダウンしています",

@@ -29,11 +29,15 @@ func table(t testing.TB) *routegen.Table {
 }
 
 func templates(t testing.TB, testID uint32, flags uint8) (*Template, *Template) {
-	t4, err := NewTemplate(TemplateConfig{SrcMAC: macB, DstMAC: macA, Src: netip.MustParseAddr("198.51.100.1"), SrcPort: 7747, DstPort: 7747, TestID: testID, Flags: flags})
+	return vlanTemplates(t, testID, flags, 0)
+}
+
+func vlanTemplates(t testing.TB, testID uint32, flags uint8, vlan int) (*Template, *Template) {
+	t4, err := NewTemplate(TemplateConfig{SrcMAC: macB, DstMAC: macA, Src: netip.MustParseAddr("198.51.100.1"), SrcPort: 7747, DstPort: 7747, TestID: testID, Flags: flags, VLAN: vlan})
 	if err != nil {
 		t.Fatal(err)
 	}
-	t6, err := NewTemplate(TemplateConfig{SrcMAC: macB, DstMAC: macA, Src: netip.MustParseAddr("2001:db8:b::1"), SrcPort: 7747, DstPort: 7747, TestID: testID, Flags: flags})
+	t6, err := NewTemplate(TemplateConfig{SrcMAC: macB, DstMAC: macA, Src: netip.MustParseAddr("2001:db8:b::1"), SrcPort: 7747, DstPort: 7747, TestID: testID, Flags: flags, VLAN: vlan})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,7 +60,7 @@ func TestTemplateIPv4(t *testing.T) {
 		t.Errorf("IPv4 header checksum invalid: %x", ip)
 	}
 	var p Parsed
-	if err := ParseFrame(buf[:n], 7747, &p); err != nil {
+	if err := ParseFrame(buf[:n], 7747, 0, &p); err != nil {
 		t.Fatal(err)
 	}
 	if p.V6 || p.Payload.TestID != 7 || p.Payload.PrefixID != 3 || p.Payload.Seq != 9 || p.Payload.TxTimeNs != 123456789 {
@@ -87,7 +91,7 @@ func TestTemplateIPv6Checksum(t *testing.T) {
 			t.Errorf("id %d: UDP checksum does not verify (%x)", id, c)
 		}
 		var p Parsed
-		if err := ParseFrame(buf[:n], 7747, &p); err != nil || !p.V6 || p.Payload.Flags != FlagPrecheck || p.Payload.PrefixID != id {
+		if err := ParseFrame(buf[:n], 7747, 0, &p); err != nil || !p.V6 || p.Payload.Flags != FlagPrecheck || p.Payload.PrefixID != id {
 			t.Errorf("parse: %v %+v", err, p)
 		}
 	}
@@ -99,18 +103,86 @@ func TestParseRejects(t *testing.T) {
 	buf := make([]byte, 128)
 	n := t4.Write(buf, &dst, 0, 0, 0)
 	var p Parsed
-	if ParseFrame(buf[:n], 9999, &p) != ErrNotProbe {
+	if ParseFrame(buf[:n], 9999, 0, &p) != ErrNotProbe {
 		t.Error("wrong port accepted")
 	}
 	buf[payloadOffV4] ^= 0xff
-	if ParseFrame(buf[:n], 7747, &p) != ErrNotProbe {
+	if ParseFrame(buf[:n], 7747, 0, &p) != ErrNotProbe {
 		t.Error("bad magic accepted")
+	}
+}
+
+// 802.1Q tagged frames: sizes, tag, checksums, parsing, and rejection of
+// other VLAN IDs and of untagged frames (and the reverse).
+func TestTemplateVLAN(t *testing.T) {
+	tb := table(t)
+	t4, t6 := vlanTemplates(t, 7, 0, 100)
+	u4, _ := templates(t, 7, 0)
+	buf := make([]byte, 128)
+	for _, c := range []struct {
+		tpl  *Template
+		id   uint32
+		size int // with FCS
+	}{{t4, 3, 78}, {t6, 1500, 98}} {
+		var d [16]byte
+		ProbeDst(&tb.Prefixes[c.id], &d)
+		n := c.tpl.Write(buf, &d, c.id, 9, 77)
+		if n+4 != c.size || n != c.tpl.Len() {
+			t.Fatalf("len=%d", n)
+		}
+		if binary.BigEndian.Uint16(buf[12:]) != 0x8100 || binary.BigEndian.Uint16(buf[14:]) != 100 {
+			t.Fatalf("tag % x", buf[12:18])
+		}
+		off := EthLen + VLANTagLen
+		if !c.tpl.V6 {
+			if binary.BigEndian.Uint16(buf[16:]) != 0x0800 || fullChecksum(buf[off:off+IPv4HdrLen]) != 0 {
+				t.Errorf("IPv4 header % x", buf[off:off+IPv4HdrLen])
+			}
+		} else {
+			// UDP checksum over pseudo header + UDP
+			ip := buf[off:n]
+			s := sum16(ip[8:40], 0) + UDPHdrLen + PayloadLen + 17
+			if binary.BigEndian.Uint16(buf[16:]) != 0x86dd || ^fold(sum16(ip[IPv6HdrLen:], s)) != 0 {
+				t.Errorf("IPv6 UDP checksum")
+			}
+		}
+		var p Parsed
+		if err := ParseFrame(buf[:n], 7747, 100, &p); err != nil || p.Payload.PrefixID != c.id || p.Payload.Seq != 9 || p.Payload.TxTimeNs != 77 || p.V6 != c.tpl.V6 || p.Dst != d && !p.V6 {
+			t.Errorf("parse: %v %+v", err, p)
+		}
+		if ParseFrame(buf[:n], 7747, 101, &p) != ErrNotProbe {
+			t.Error("other VLAN ID accepted")
+		}
+		if ParseFrame(buf[:n], 7747, 0, &p) != ErrNotProbe {
+			t.Error("tagged frame accepted without VLAN")
+		}
+	}
+	var d [16]byte
+	n := u4.Write(buf, &d, 0, 0, 0)
+	var p Parsed
+	if ParseFrame(buf[:n], 7747, 100, &p) != ErrNotProbe {
+		t.Error("untagged frame accepted with VLAN")
+	}
+	// the arrival table counts only probes of its VLAN
+	a := NewArrivals(tb, 7747, 100)
+	a.Arm(7, PhaseMeasure)
+	var c RxCounters
+	ProbeDst(&tb.Prefixes[3], &d)
+	a.Handle(buf[:u4.Write(buf, &d, 3, 0, 0)], 1, &c)
+	o4, _ := vlanTemplates(t, 7, 0, 200)
+	a.Handle(buf[:o4.Write(buf, &d, 3, 0, 0)], 2, &c)
+	a.Handle(buf[:t4.Write(buf, &d, 3, 0, 0)], 3, &c)
+	if c.NotProbe != 2 || c.Received != 1 || a.First[3] != 3 {
+		t.Errorf("%+v first=%d", c, a.First[3])
+	}
+	if _, err := NewTemplate(TemplateConfig{SrcMAC: macB, DstMAC: macA, Src: netip.MustParseAddr("198.51.100.1"), VLAN: 4095}); err == nil {
+		t.Error("VLAN 4095 accepted")
 	}
 }
 
 func TestArrivals(t *testing.T) {
 	tb := table(t)
-	a := NewArrivals(tb, 7747)
+	a := NewArrivals(tb, 7747, 0)
 	t4, t6 := templates(t, 42, 0)
 	buf := make([]byte, 128)
 	var c RxCounters
@@ -167,11 +239,25 @@ func BenchmarkTemplateWriteV6(b *testing.B) {
 	}
 }
 
-func BenchmarkArrivalsHandle(b *testing.B) {
+func BenchmarkTemplateWriteV4VLAN(b *testing.B) {
+	t4, _ := vlanTemplates(b, 1, 0, 100)
+	dst := [16]byte{10, 100, 0, 1}
+	buf := make([]byte, 128)
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		t4.Write(buf, &dst, uint32(i), 1, int64(i))
+	}
+}
+
+func BenchmarkArrivalsHandle(b *testing.B) { benchArrivals(b, 0) }
+
+func BenchmarkArrivalsHandleVLAN(b *testing.B) { benchArrivals(b, 100) }
+
+func benchArrivals(b *testing.B, vlan int) {
 	tb := table(b)
-	a := NewArrivals(tb, 7747)
+	a := NewArrivals(tb, 7747, vlan)
 	a.Arm(1, PhaseMeasure)
-	t4, _ := templates(b, 1, 0)
+	t4, _ := vlanTemplates(b, 1, 0, vlan)
 	frames := make([][]byte, 1000)
 	for i := range frames {
 		var d [16]byte
@@ -213,7 +299,7 @@ func TestLoopback(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Close()
-	a := NewArrivals(tb, 7747)
+	a := NewArrivals(tb, 7747, 0)
 	a.Arm(5, PhaseMeasure)
 	r := StartReceiver(rx, a, nil)
 	s := StartSender(tx.Queues(), SendSpec{Table: tb, T4: t4, T6: t6, Period: 200 * time.Millisecond, Cycles: 3}, clock.Now())

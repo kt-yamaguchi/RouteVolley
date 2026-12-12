@@ -152,7 +152,7 @@ func (r *runState) execute(ctx context.Context) error {
 	if err != nil {
 		return failErr(store.EndError, err)
 	}
-	r.arr = probe.NewArrivals(r.tbl, r.cfg.Probe.DstPort)
+	r.arr = probe.NewArrivals(r.tbl, r.cfg.Probe.DstPort, r.rxPort.Info().VLAN)
 	r.rcv = probe.StartReceiver(r.rxPort, r.arr, sys.CPU.RxCores)
 	groups, err := bgp.GroupsFromTable(r.tbl, r.cfg.BGP.LocalAS, addrOf(r.res.A4), addrOf(r.res.A6))
 	if err != nil {
