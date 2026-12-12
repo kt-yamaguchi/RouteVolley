@@ -16,6 +16,7 @@ import (
 	"github.com/kt-yamaguchi/routevolley/internal/i18n"
 	"github.com/kt-yamaguchi/routevolley/internal/probe"
 	"github.com/kt-yamaguchi/routevolley/internal/routegen"
+	"github.com/kt-yamaguchi/routevolley/internal/store"
 )
 
 // Route injection (F-18, design ch.17) announces routes to the DUT over
@@ -82,6 +83,7 @@ type InjectStatus struct {
 	Error        string          `json:"error,omitempty"` // English text of ErrorMsg
 	ErrorMsg     *i18n.Message   `json:"error_msg,omitempty"`
 	ErrorAt      *time.Time      `json:"error_at,omitempty"`
+	StartedBy    *store.Actor    `json:"started_by,omitempty"` // shown while running, not saved
 }
 
 // InjectPlan is the result of planning (validating and generating) an
@@ -212,7 +214,8 @@ func (e *Engine) injEvent(id string, kv ...any) {
 // InjectStart validates the configuration, generates the routes and starts
 // route injection in the background. It fails while a convergence test or
 // another injection is running.
-func (e *Engine) InjectStart(c config.InjectConfig) error {
+// by (may be nil) is shown as who started it while it runs.
+func (e *Engine) InjectStart(c config.InjectConfig, by *store.Actor) error {
 	plan, err := PlanInject(c)
 	if err == nil {
 		err = checkPortA(e.sys.Ports.A.Ifname, plan.Resolved)
@@ -247,7 +250,12 @@ func (e *Engine) InjectStart(c config.InjectConfig) error {
 	in.planSessions()
 	now := time.Now()
 	e.injRun = in
-	e.inj = InjectStatus{State: InjBGPWait, StartedAt: &now, ASPath: config.FormatASPath(plan.ASPath), Plans: plan.Plans}
+	if by != nil {
+		a := *by
+		a.At = now
+		by = &a
+	}
+	e.inj = InjectStatus{State: InjBGPWait, StartedAt: &now, ASPath: config.FormatASPath(plan.ASPath), Plans: plan.Plans, StartedBy: by}
 	for _, s := range in.sess {
 		var fs []string
 		for _, f := range s.cfg.Families {
@@ -414,7 +422,7 @@ func (in *injector) run() {
 	snap := e.injSnapshot() // final counters, while injRun is still set
 	e.inj.Sessions = snap.Sessions
 	e.inj.Advertised, e.inj.RxUpdates = snap.Advertised, snap.RxUpdates
-	e.inj.StartedAt = nil
+	e.inj.StartedAt, e.inj.StartedBy = nil, nil
 	e.injRun = nil
 	e.mu.Unlock()
 	e.injUpdate(nil)

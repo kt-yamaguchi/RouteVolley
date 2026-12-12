@@ -79,6 +79,31 @@ type Precheck struct {
 	Samples []string `json:"samples,omitempty"`
 }
 
+// Ways a test was started or stopped.
+const (
+	ViaWeb = "web" // Web UI (session cookie)
+	ViaAPI = "api" // API token
+	ViaCLI = "cli" // routevolley run on the tester
+)
+
+// Actor is who started or stopped a test (or started route injection).
+// Results saved before accounts existed have none.
+type Actor struct {
+	User string    `json:"user,omitempty"` // user name (the OS user for the CLI); empty without login (auth.disabled)
+	Name string    `json:"name,omitempty"` // display name
+	IP   string    `json:"ip,omitempty"`   // client address (empty for the CLI)
+	Via  string    `json:"via"`            // web / api / cli
+	At   time.Time `json:"at,omitzero"`
+}
+
+// Label returns the user name, or "(<via>)" when there is none.
+func (a *Actor) Label() string {
+	if a.User != "" {
+		return a.User
+	}
+	return "(" + a.Via + ")"
+}
+
 // Meta is the content of meta.json.
 type Meta struct {
 	ID           string            `json:"id"`
@@ -102,6 +127,8 @@ type Meta struct {
 	Warnings     []string          `json:"warnings,omitempty"` // English texts of WarningsMsg
 	WarningsMsg  []i18n.Message    `json:"warnings_msg,omitempty"`
 	HasArrivals  bool              `json:"has_arrivals"`
+	StartedBy    *Actor            `json:"started_by,omitempty"`
+	StoppedBy    *Actor            `json:"stopped_by,omitempty"` // who aborted the test
 }
 
 // Summary is a row of the result list.
@@ -113,6 +140,8 @@ type Summary struct {
 	Metrics   Metrics   `json:"metrics"`
 	V4        int       `json:"v4"`
 	V6        int       `json:"v6"`
+	StartedBy *Actor    `json:"started_by,omitempty"`
+	StoppedBy *Actor    `json:"stopped_by,omitempty"`
 }
 
 // Store manages the data directory.
@@ -395,7 +424,7 @@ func (s *Store) List() ([]Summary, error) {
 		if err != nil {
 			continue
 		}
-		sm := Summary{ID: m.ID, StartedAt: m.StartedAt, EndReason: m.EndReason, Note: m.Config.Note, Metrics: m.Metrics}
+		sm := Summary{ID: m.ID, StartedAt: m.StartedAt, EndReason: m.EndReason, Note: m.Config.Note, Metrics: m.Metrics, StartedBy: m.StartedBy, StoppedBy: m.StoppedBy}
 		if m.MetricsV4 != nil {
 			sm.V4 = m.MetricsV4.Total
 		}
