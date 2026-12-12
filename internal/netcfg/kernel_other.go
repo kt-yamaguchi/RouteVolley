@@ -25,3 +25,6 @@ func DisableRxVLANOffload(string) (bool, error) { return false, ErrUnsupported }
 
 // SetSysctl is not available on this system.
 func SetSysctl(path, val string) (*i18n.Message, error) { return nil, ErrUnsupported }
+
+// DisableTxVLANOffload is not available on this system.
+func DisableTxVLANOffload(string) (bool, error) { return false, ErrUnsupported }

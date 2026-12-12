@@ -7,6 +7,10 @@
 // FIB, at a configurable installation rate. Everything is removed when the
 // process exits. Functional testing only (AF_PACKET, copy mode).
 //
+// fakedut does not set addresses on the tester side: RouteVolley does that
+// from its port settings (routevolley port set, or the Port settings page).
+// With -vlan N the DUT side uses VLAN N, so the tester ports need VLAN N too.
+//
 //	sudo fakedut -rate 50000
 //	sudo routevolley serve -c testenv/fakedut/config.yaml
 package main
@@ -39,22 +43,36 @@ var (
 	extmsg   = flag.Bool("extmsg", true, "advertise Extended Message")
 	testerA  = flag.String("a", "rvA", "tester port A (veth to create)")
 	testerB  = flag.String("b", "rvB", "tester port B (veth to create)")
-	noTester = flag.Bool("no-tester-addr", false, "do not set addresses on the tester side veths")
+	_        = flag.Bool("no-tester-addr", true, "no effect (kept for compatibility): the tester side addresses come from the RouteVolley port settings")
+	vlan     = flag.Int("vlan", 0, "802.1Q VLAN ID (1-4094) on both DUT ports; set the same VLAN in the RouteVolley port settings. 0 = untagged")
 	netA     = flag.String("net-a", "192.0.2.0/30", "IPv4 subnet on the port A side (tester .1, DUT .2)")
 	netB     = flag.String("net-b", "198.51.100.0/30", "IPv4 subnet on the port B side (tester .1, DUT .2)")
+	netA6    = flag.String("net-a6", "2001:db8:a::/64", "IPv6 subnet on the port A side (tester ::1, DUT ::2)")
+	netB6    = flag.String("net-b6", "2001:db8:b::/64", "IPv6 subnet on the port B side (tester ::1, DUT ::2)")
 	showAttr = flag.Bool("show-attrs", false, "log AS_PATH, COMMUNITY and LARGE_COMMUNITY whenever they change, and the prefix length counts at the end of a session")
 )
 
-// setPlan replaces the IPv4 addresses of the plan with -net-a / -net-b.
+// setPlan replaces the addresses of the plan with -net-a / -net-b /
+// -net-a6 / -net-b6.
 func setPlan() {
 	host := func(n string, i int) netip.Prefix {
-		p := netip.MustParsePrefix(n).Masked()
-		a := p.Addr().As4()
-		a[3] += byte(i)
-		return netip.PrefixFrom(netip.AddrFrom4(a), p.Bits())
+		p, err := netip.ParsePrefix(n)
+		if err != nil {
+			log.Fatal(err)
+		}
+		p = p.Masked()
+		a := p.Addr().As16()
+		a[15] += byte(i)
+		addr := netip.AddrFrom16(a)
+		if p.Addr().Is4() {
+			addr = addr.Unmap()
+		}
+		return netip.PrefixFrom(addr, p.Bits())
 	}
 	plan.testerA[0], plan.dutA[0] = host(*netA, 1), host(*netA, 2)
 	plan.testerB[0], plan.dutB[0] = host(*netB, 1), host(*netB, 2)
+	plan.testerA[1], plan.dutA[1] = host(*netA6, 1), host(*netA6, 2)
+	plan.testerB[1], plan.dutB[1] = host(*netB6, 1), host(*netB6, 2)
 }
 
 var plan = struct{ testerA, testerB, dutA, dutB []netip.Prefix }{
@@ -91,6 +109,9 @@ func only(ps []netip.Prefix) []netip.Prefix {
 
 func main() {
 	flag.Parse()
+	if *vlan < 0 || *vlan > 4094 {
+		log.Fatalf("-vlan must be 1-4094 (0 = untagged)")
+	}
 	setPlan()
 	if !hasIPv6() {
 		log.Printf("IPv6 is disabled in this kernel; running with IPv4 only")
@@ -106,14 +127,6 @@ func main() {
 	must(root.CreateVeth(*testerB, "dutB"))
 	idx := func(n string) int { i, err := net.InterfaceByName(n); must(err); return i.Index }
 	ta, tb, da, db := idx(*testerA), idx(*testerB), idx("dutA"), idx("dutB")
-	if !*noTester {
-		for _, p := range only(plan.testerA) {
-			must(root.AddAddr(ta, p))
-		}
-		for _, p := range only(plan.testerB) {
-			must(root.AddAddr(tb, p))
-		}
-	}
 	must(root.Up(ta))
 	must(root.Up(tb))
 	macA, _ := net.InterfaceByName(*testerA)
@@ -127,33 +140,67 @@ func main() {
 	must(err)
 	da, db = idx("dutA"), idx("dutB")
 	must(ns.Up(1)) // lo
-	for _, p := range only(plan.dutA) {
-		must(ns.AddAddr(da, p))
-	}
-	for _, p := range only(plan.dutB) {
-		must(ns.AddAddr(db, p))
-	}
 	must(ns.Up(da))
 	must(ns.Up(db))
+	// l3a and l3b carry the DUT addresses: the VLAN subinterfaces with -vlan
+	l3a, l3b := da, db
+	if *vlan > 0 {
+		na, nb := fmt.Sprintf("dutA.%d", *vlan), fmt.Sprintf("dutB.%d", *vlan)
+		must(ns.AddVLAN(na, da, *vlan))
+		must(ns.AddVLAN(nb, db, *vlan))
+		// keep the tags of the DUT's own frames (BGP, ARP, ND) in the frame:
+		// as packet metadata, the XDP program on the tester side would not
+		// see them
+		for _, d := range []string{"dutA", "dutB"} {
+			_, err := netcfg.DisableTxVLANOffload(d)
+			must(err)
+		}
+		l3a, l3b = idx(na), idx(nb)
+		must(ns.Up(l3a))
+		must(ns.Up(l3b))
+	}
+	for _, p := range only(plan.dutA) {
+		must(ns.AddAddr(l3a, p))
+	}
+	for _, p := range only(plan.dutB) {
+		must(ns.AddAddr(l3b, p))
+	}
 	dutA, _ := net.InterfaceByIndex(da)
 
 	f := newFIB()
-	// sockets are created on this thread, i.e. inside the DUT namespace
-	in, err := packetSock(db)
+	// sockets are created on this thread, i.e. inside the DUT namespace.
+	// Probes are received on the port B side after the kernel removed the
+	// VLAN tag (on dutB.N with -vlan) and sent on dutA itself, with the tag
+	// written into the frame.
+	in, err := packetSock(l3b)
 	must(err)
 	out, err := packetSock(da)
 	must(err)
 	listen := []string{plan.dutA[0].Addr().String()}
 	if hasIPv6() {
-		listen = append(listen, "2001:db8:a::2")
+		listen = append(listen, plan.dutA[1].Addr().String())
 	}
 	for _, a := range listen {
 		ln, err := net.Listen("tcp", net.JoinHostPort(a, "179"))
 		must(err)
 		go acceptLoop(ln, f)
 	}
-	go forward(in, out, dutA.HardwareAddr, macA.HardwareAddr, f)
+	go forward(in, out, dutA.HardwareAddr, macA.HardwareAddr, *vlan, f)
 	log.Printf("fakedut: AS%d, tester side %s (port A) / %s (port B), FIB install %d routes/s. Ctrl-C to quit (the veths are removed too)", *as, *testerA, *testerB, *rate)
+	vopt := ""
+	if *vlan > 0 {
+		vopt = fmt.Sprintf(" -vlan %d", *vlan)
+		log.Printf("DUT ports use VLAN %d", *vlan)
+	}
+	log.Printf("Tester side addresses (RouteVolley port settings), if not set yet:")
+	for i, p := range []string{"a", "b"} {
+		ps := [][]netip.Prefix{plan.testerA, plan.testerB}[i]
+		v6 := ""
+		if hasIPv6() {
+			v6 = " -ipv6 " + ps[1].String()
+		}
+		log.Printf("  sudo routevolley port set -c <config> %s%s -ipv4 %s%s", p, vopt, ps[0], v6)
+	}
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
 	<-sig
@@ -374,8 +421,12 @@ func packetSock(ifindex int) (int, error) {
 
 func htons(v uint16) uint16 { return v<<8 | v>>8 }
 
-func forward(in, out int, src, dst net.HardwareAddr, f *fib) {
+// forward relays the probes that match an installed route. With vlan > 0
+// the frames come in untagged (from the VLAN subinterface) and go out with
+// an 802.1Q tag.
+func forward(in, out int, src, dst net.HardwareAddr, vlan int, f *fib) {
 	buf := make([]byte, 2048)
+	tagged := make([]byte, 2048+4)
 	fwd := 0
 	for {
 		n, _, err := syscall.Recvfrom(in, buf, 0)
@@ -424,6 +475,13 @@ func forward(in, out int, src, dst net.HardwareAddr, f *fib) {
 		}
 		copy(p[0:6], dst)
 		copy(p[6:12], src)
+		if vlan > 0 {
+			copy(tagged, p[:12])
+			binary.BigEndian.PutUint16(tagged[12:], 0x8100)
+			binary.BigEndian.PutUint16(tagged[14:], uint16(vlan))
+			copy(tagged[16:], p[12:])
+			p, n = tagged[:n+4], n+4
+		}
 		if _, _, e := syscall.Syscall6(syscall.SYS_SENDTO, uintptr(out), uintptr(unsafePtr(p)), uintptr(n), 0, 0, 0); e != 0 && e != syscall.ENOBUFS {
 			log.Printf("Send error: %v", e)
 		}

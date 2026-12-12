@@ -144,12 +144,13 @@ func (linuxKernel) networkd(index int) bool {
 	return false
 }
 
-// ---- rx-vlan offload (ethtool ioctl) ----------------------------------------
+// ---- VLAN offloads (ethtool ioctl) ----------------------------------------
 
 const (
 	siocEthtool   = 0x8946
 	ethtoolGFlags = 0x25
 	ethtoolSFlags = 0x26
+	ethFlagTxVLAN = 1 << 7
 	ethFlagRxVLAN = 1 << 8
 )
 
@@ -191,22 +192,35 @@ func RxVLANOffload(ifname string) (bool, error) {
 // DisableRxVLANOffload turns rx-vlan-offload off. changed is false when it
 // was already off. It fails when the NIC cannot turn it off.
 func DisableRxVLANOffload(ifname string) (changed bool, err error) {
+	return clearFlag(ifname, ethFlagRxVLAN)
+}
+
+// DisableTxVLANOffload turns tx-vlan-offload off, so that the kernel writes
+// the VLAN tag into the frame. testenv uses it on the DUT side veths: with
+// the offload, the tag travels as packet metadata and the XDP program on the
+// tester side does not see it.
+func DisableTxVLANOffload(ifname string) (changed bool, err error) {
+	return clearFlag(ifname, ethFlagTxVLAN)
+}
+
+// clearFlag turns off one of the legacy ethtool flags (ETHTOOL_GFLAGS) and
+// checks that it is off afterwards.
+func clearFlag(ifname string, flag uint32) (changed bool, err error) {
 	v := &ethtoolValue{cmd: ethtoolGFlags}
 	if err := ethtool(ifname, v); err != nil {
 		return false, err
 	}
-	if v.data&ethFlagRxVLAN == 0 {
+	if v.data&flag == 0 {
 		return false, nil
 	}
-	s := &ethtoolValue{cmd: ethtoolSFlags, data: v.data &^ ethFlagRxVLAN}
+	s := &ethtoolValue{cmd: ethtoolSFlags, data: v.data &^ flag}
 	if err := ethtool(ifname, s); err != nil {
 		return false, err
 	}
-	on, err := RxVLANOffload(ifname)
-	if err != nil {
+	if err := ethtool(ifname, v); err != nil {
 		return false, err
 	}
-	if on {
+	if v.data&flag != 0 {
 		return false, syscall.EOPNOTSUPP
 	}
 	return true, nil
