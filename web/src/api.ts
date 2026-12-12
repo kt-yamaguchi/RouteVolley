@@ -7,9 +7,11 @@ export interface Block {
   as_path?: string; origin?: string; med?: number | null; communities?: string; next_hop?: string;
 }
 
+// The port addresses come from the port settings (F-20). Results of older
+// versions still carry them in port_a / port_b.ipv4 / ipv6.
 export interface TestConfig {
-  port_a: { ipv4: string; ipv6: string };
-  port_b: { ipv4: string; ipv6: string; gateway4: string; gateway6: string };
+  port_a?: { ipv4?: string; ipv6?: string };
+  port_b: { gateway4: string; gateway6: string; ipv4?: string; ipv6?: string };
   bgp: {
     local_as: number; peer_as: number; peer4: string; peer6: string; router_id: string;
     mode: string; hold_time: number; keepalive: number; extended_message: string; combined: boolean;
@@ -78,7 +80,6 @@ export interface InjectRoutes { count: number; method: string; start: string; mi
 
 export interface InjectConfig {
   family: string;
-  port_a: { ipv4: string; ipv6: string };
   bgp: TestConfig["bgp"];
   ipv4: InjectRoutes;
   ipv6: InjectRoutes;
@@ -103,15 +104,34 @@ export interface InjectStatus {
 }
 
 export interface InjectValidation {
-  ok: boolean; error?: string; error_id?: string; routes?: number; as_path?: string; plans?: FamilyPlan[] | null;
+  ok: boolean; error?: string; error_id?: string; routes?: number; as_path?: string; plans?: FamilyPlan[] | null; warnings?: Msg[] | null;
 }
+
+// ---- port settings (F-20) --------------------------------------------------------
+
+export interface PortSettings { vlan: number; ipv4: string; ipv6: string }
+
+export interface Link {
+  index: number; name: string; kind?: string; vlan?: number; up: boolean; oper: string; mac?: string; speed?: string;
+  addrs: { prefix: string; permanent: boolean }[];
+}
+
+export interface PortState {
+  port: string; ifname: string; settings: PortSettings; l3_ifname: string;
+  physical: Link | null; vlan_link?: Link | null; networkd: boolean; rx_vlan_offload?: boolean | null; diff: Msg[];
+}
+
+export interface PortsStatus { supported: boolean; ports: PortState[]; warnings: Msg[]; error?: Msg | null }
+
+// The port settings used by a test (absent in results of older versions).
+export interface PortRecord { ifname: string; vlan?: number; l3_ifname?: string; ipv4?: string; ipv6?: string; rx_vlan_offload?: string }
 
 export interface SessionResult {
   peer: string; families: string[]; prefixes: number; messages: number; bytes: number; max_msg_len: number;
   four_octet_as: boolean; extended_msg: boolean; hold_time: number; update_done_ms: number | null; rx_updates: number; down?: string; down_msg?: Msg | null;
 }
 
-export interface PortInfo { ifname: string; mac: string; driver: string; mode: string; queues: number; nic_queues: number }
+export interface PortInfo { ifname: string; mac: string; driver: string; mode: string; queues: number; nic_queues: number; vlan?: number }
 
 export interface Meta {
   id: string; test_id: number; version: string; started_at: string; t0_at?: string; ended_at: string;
@@ -121,6 +141,7 @@ export interface Meta {
   precheck?: { sent: number; hits: number; samples?: string[] } | null;
   warnings?: string[] | null; warnings_msg?: Msg[] | null; has_arrivals: boolean;
   started_by?: Actor | null; stopped_by?: Actor | null;
+  ports?: { a: PortRecord; b: PortRecord } | null;
 }
 
 export interface Curve {
@@ -128,7 +149,7 @@ export interface Curve {
   points: { ms: number; reached: number; v4: number; v6: number }[];
 }
 
-export interface Validation { ok: boolean; error?: string; error_id?: string; routes?: number }
+export interface Validation { ok: boolean; error?: string; error_id?: string; routes?: number; warnings?: Msg[] | null }
 
 // An entry of a test's event log. Events saved before messages had IDs
 // have only line (the text as written then).
@@ -212,6 +233,8 @@ export const api = {
   injectStart: (c?: InjectConfig) => call<InjectStatus>("POST", "/api/inject/start", c),
   injectStop: (force = false) => call<InjectStatus>("POST", "/api/inject/stop" + (force ? "?force=1" : "")),
   injectStatus: () => call<InjectStatus>("GET", "/api/inject/status"),
+  ports: () => call<PortsStatus>("GET", "/api/ports"),
+  setPort: (port: string, s: PortSettings) => call<{ changes: Msg[]; status: PortsStatus }>("PUT", "/api/ports/" + enc(port), s),
 };
 
 export type WsMessage =

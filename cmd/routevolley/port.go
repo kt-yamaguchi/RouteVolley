@@ -129,7 +129,9 @@ func portCmd(args []string) error {
 	if err != nil {
 		return err
 	}
-	if len(changes) == 0 {
+	if !m.Status().Supported {
+		fmt.Println(tr("cli.port.saved_only"))
+	} else if len(changes) == 0 {
 		fmt.Println(tr("cli.port.no_change"))
 	}
 	fmt.Println()
