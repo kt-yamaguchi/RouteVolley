@@ -20,9 +20,10 @@ The method follows the ideas of [RFC 7747](https://www.rfc-editor.org/rfc/rfc774
 - Web UI to configure, start and stop tests, follow progress (every second), view results and compare past results (charts by Apache ECharts)
 - Results can be exported as CSV / JSON
 - Route injection (F-18): advertises up to 2 million routes to the DUT and holds them until you stop, with no traffic and no measurement
+- Login with local accounts (admin / user), temporary accounts with expiry dates, API tokens, an operation log, and HTTPS (F-19)
 - The Web UI and the command-line tools are available in English (default) and Japanese
 
-> **Status:** Phases 1–4 of the design document are implemented. After the first version, some parts that had been written from scratch
+> **Status:** Phases 1–4 of the design document, route injection (F-18) and login with accounts (F-19) are implemented. After the first version, some parts that had been written from scratch
 > (loading the XDP program, YAML, WebSocket, charts) were replaced with the libraries named in the design document.
 > Functions have been checked in the development environment. Still to do: running the new XDP program on a real kernel,
 > performance on real NICs (2 million packets/s), and verification against real routers (phase 5).
@@ -71,7 +72,7 @@ The system configuration (`/etc/routevolley/config.yaml`) names the interfaces a
 
 ```yaml
 web:
-  listen: "0.0.0.0:8080"
+  listen: "0.0.0.0:8080"   # HTTPS (see "Accounts and login")
 data_dir: "/var/lib/routevolley"
 ports:
   a: { ifname: "ens1f0", xdp_mode: "auto", queues: 0 }   # 0 = all queues
@@ -94,7 +95,7 @@ cpu:
 sudo routevolley serve -c /etc/routevolley/config.yaml
 ```
 
-Open `http://<tester>:8080/` in a browser, save the settings on "Test settings", and start the test on "Run test".
+Open `https://<tester>:8080/` in a browser, log in (see "Accounts and login" for the first admin), save the settings on "Test settings", and start the test on "Run test".
 A test goes through Idle → Preparing → Waiting for BGP → Pre-check → Measuring → Finishing.
 While measuring, a chart of the reached prefixes is updated every second. When the test ends, "Results" shows the details, exports CSV/JSON, and overlays several results with "Compare".
 On the result detail and comparison charts you can zoom the time axis with the mouse wheel or the slider below the chart. The buttons at the top right zoom into a selected range, reset the view and save the chart as PNG.
@@ -195,6 +196,122 @@ It prints the address ranges and the AS_PATH, then the events (session up, adver
 (press it again to quit without finishing it). The exit code is 1 if injection stopped because of an error. Add `-lang ja` for Japanese.
 Only the port A interface name is taken from the system configuration (`-c`); the BGP settings and addresses come from the injection settings.
 
+## Accounts and login (F-19)
+
+The Web UI and the API need a login. Accounts are local to RouteVolley (kept in `<data_dir>/users.json`, mode 0600; passwords and API tokens are stored as argon2id hashes).
+Checking a password is behind an interface (`auth.Authenticator`) so that a directory such as LDAP or RADIUS can be added later.
+
+| Role | Can do |
+| --- | --- |
+| User | Start and stop tests and route injection, change test settings and profiles, view and delete results, change their own password, manage their own API tokens |
+| Admin | Everything a user can do, plus managing accounts (add, change, disable, delete, reset passwords, expiry dates) and reading the operation log |
+
+The system configuration (YAML) is still changed only on the tester. There is no read-only role.
+
+### Initial setup: HTTPS and the first admin
+
+The Web UI is served over **HTTPS**. Without `web.tls_cert` / `web.tls_key`, RouteVolley creates a self-signed certificate in `<data_dir>/tls/` at the first start and uses it from then on.
+Its SHA-256 fingerprint is logged at every start; compare it with what the browser shows the first time you open the page.
+
+```
+Created a self-signed HTTPS certificate /var/lib/routevolley/tls/cert.pem (valid until 2029-03-16). SHA-256 fingerprint: 7E:27:BD:...
+RouteVolley 0.1.0: https://0.0.0.0:8080/ (port A=ens1f0, port B=ens1f1, data=/var/lib/routevolley)
+There are no accounts yet. Create the first admin with: routevolley user add -admin NAME
+```
+
+The self-signed certificate covers the host name, `localhost`, the loopback addresses and the listen address (every address of the host when listening on `0.0.0.0`). It is valid for 825 days and is made again at start when less than 30 days are left, or when the listen address changes.
+To use a certificate from your own CA, set both paths:
+
+```yaml
+web:
+  listen: "0.0.0.0:8443"
+  tls_cert: "/etc/routevolley/tls/cert.pem"
+  tls_key: "/etc/routevolley/tls/key.pem"
+auth:
+  session_idle_minutes: 480    # log out after 8 hours without activity
+  audit_retention_days: 90     # keep the operation log for 90 days
+```
+
+Plain HTTP is allowed only when listening on a loopback address (`127.0.0.1`, `::1`); there it is the default unless a certificate or `tls: true` is given.
+Setting `tls: false` on any other address is an error at start. `auth.disabled: true` (no login, for development and quick tests) is likewise allowed only on a loopback address.
+
+Create the first admin **on the tester**. The password (at least 12 characters) is typed on the terminal and not shown:
+
+```sh
+sudo routevolley user add -admin -name "Taro Yamada" taro
+```
+
+When there are no accounts, the Web UI shows only these instructions. Then open `https://<tester>:8080/` and log in.
+
+### Managing accounts
+
+Admins manage accounts on "Accounts" in the Web UI (or with `/api/users`):
+
+- **Add**: user name (a-z, 0-9, `.`, `_`, `-`; cannot be changed later), display name, role, initial password and an optional expiry date. Tell the user the initial password; they must change it at the first login
+- **Temporary accounts** (for example a vendor connecting over VPN): give an expiry date. The account works through the end of that day; after it, it cannot log in, and its sessions and API tokens stop working at once. The list shows the expiry dates and marks expired accounts
+- **Disable / enable**: a disabled account cannot log in; its sessions and API tokens stop working at once
+- **Reset password**: the user must change it at the next login. This also unlocks the account
+- The last admin (enabled, without an expiry date) cannot be disabled, deleted, demoted or given an expiry date
+
+Login rules: 5 failed logins in a row lock the account for 15 minutes. The login error does not say whether the user exists, is disabled or has expired (the operation log does).
+A session is kept with a cookie (HttpOnly, SameSite=Strict, Secure over HTTPS) and ends after `auth.session_idle_minutes` without activity, on logout, and at once when the password is changed (other sessions of that user), the account is disabled or expires.
+Requests the Web UI makes by itself (reloading the status) do not count as activity. Restarting `serve` logs everyone out (sessions are kept in memory).
+
+On the tester, without logging in (for the first admin and when an admin has forgotten the password):
+
+```sh
+sudo routevolley user add [-admin] [-name DISPLAY_NAME] [-expires YYYY-MM-DD] NAME
+sudo routevolley user passwd NAME          # new password; also unlocks the account
+sudo routevolley user list
+sudo routevolley user disable NAME
+sudo routevolley user enable NAME
+```
+
+By default the CLI does not ask an admin account to change its password at the next login (the admin typed it on the tester), but asks a user account to (an admin chose it). Override with `-must-change` / `-no-must-change`.
+Changes made with the CLI apply to a running `serve` at once (for example, disabling an account ends its sessions).
+
+### Who started and stopped a test
+
+The user name, display name, client address and how (`web`, `api` or `cli`) of who started a test, and of who aborted it, are saved in meta.json (`started_by`, `stopped_by`) and shown on the result list, result details and comparison.
+The dashboard and "Run test" show who started the running test and when; "Route injection" shows who started the running injection (not saved).
+
+Anyone can stop a test or route injection started by someone else. The Web UI first asks, for example, "Alice started this test at 2026-12-12 09:30:05. Abort it?".
+Through the API, stopping what another user started returns 409 with `started_by` unless `?force=1` is given.
+`routevolley run` on the tester needs no login and records the OS user (`SUDO_USER`, or the current user) with `cli`.
+Results saved before this version have no record of who ran them and are shown as before.
+
+### API tokens
+
+Each user issues their own tokens on "API tokens" (a name and an optional expiry date). The token is shown **once**; only its hash is kept.
+A token has the permissions of its owner and stops working when it expires, is deleted, or its owner is disabled or expires. Changing the password does not affect tokens.
+
+```sh
+TOKEN=rv_0123456789abcdef_...
+curl --cacert cert.pem -H "Authorization: Bearer $TOKEN" https://tester:8080/api/status
+curl --cacert cert.pem -H "Authorization: Bearer $TOKEN" -X PUT --data @test.json https://tester:8080/api/config
+curl --cacert cert.pem -H "Authorization: Bearer $TOKEN" -X POST https://tester:8080/api/tests
+curl --cacert cert.pem -H "Authorization: Bearer $TOKEN" -X POST 'https://tester:8080/api/tests/current/stop?force=1'
+```
+
+`cert.pem` is `<data_dir>/tls/cert.pem` copied from the tester (or use `-k` after checking the fingerprint).
+Requests that use the session cookie must come from the Web UI's own origin (the `Origin` header is checked for POST/PUT/DELETE and for the login), so scripts should use tokens.
+
+### Operation log
+
+Logins (successful and failed), logouts, account changes, password changes and resets, API tokens issued and deleted, tests started and aborted, test settings and profiles saved and deleted, and results deleted
+are written to `<data_dir>/audit/YYYY-MM.jsonl` (one JSON object per line: time, user name, client address, how, operation as a message ID, target such as the test ID, success or failure).
+**Route injection (start, stop, saving its settings) is not recorded.** Records older than `auth.audit_retention_days` are deleted once a day.
+Admins read the log on "Operation log", choosing the period and the user (`GET /api/audit?from=YYYY-MM-DD&to=YYYY-MM-DD&user=NAME`).
+
+### Upgrading from an earlier version
+
+Earlier versions had no login and served plain HTTP. After upgrading:
+
+1. `serve` now serves **HTTPS** on non-loopback addresses (`web.listen` stays the same). Change bookmarks from `http://` to `https://`, and check the certificate fingerprint logged at start, or set `web.tls_cert` / `web.tls_key`
+2. Create the first admin on the tester (`sudo routevolley user add -admin NAME`), log in, and create accounts for the other users on "Accounts"
+3. Scripts that call the API need an API token (`Authorization: Bearer`) and `https://`
+4. A configuration that listens on `127.0.0.1` keeps plain HTTP and asks for a login; add `auth.disabled: true` there only if you want no login (loopback only)
+
 ## Test environments without hardware
 
 There are two environments for checking functions without real hardware. In both, AF_XDP on veth runs in copy mode, so they are **for functional checks only** (up to about 100,000 routes).
@@ -229,7 +346,7 @@ Results are saved in `<data_dir>/results/<test ID>/` (test IDs look like `202612
 
 | File | Contents |
 | --- | --- |
-| meta.json | Test conditions, tool version, NIC and AF_XDP mode, start and end times, end reason, key metrics, BGP and probe statistics |
+| meta.json | Test conditions, tool version, NIC and AF_XDP mode, start and end times, end reason, key metrics, BGP and probe statistics, who started and who aborted the test (`started_by`, `stopped_by`) |
 | arrivals.bin | Per prefix ID: first and last arrival (ns from T0, -1 if never reached) and receive count. `RVA1` + count (uint32) + fixed 20-byte records (little-endian) |
 | curve.csv | Cumulative curve in 10 ms steps: `elapsed_ms, reached, reached_ratio, reached_v4, reached_ratio_v4, reached_v6, reached_ratio_v6` |
 | events.log | BGP events, state changes and warnings, in English (prefixed with `[T0+seconds]` after T0) |
@@ -243,7 +360,8 @@ Key metrics: first arrival; time to reach 50%, 90%, 99% and 100% (100% = converg
 
 ## API
 
-Everything you can do in the Web UI can also be done through the API. There is no authentication yet, so use it only on internal networks.
+Everything you can do in the Web UI can also be done through the API. Every API except the login and `/api/i18n/{lang}` needs a session cookie or an API token (`Authorization: Bearer`); without one it returns 401.
+Admin-only APIs return 403 to users, and so does every API (except changing the password) while a user must change a password set by an admin.
 
 | Method | Path | Description |
 | --- | --- | --- |
@@ -253,7 +371,7 @@ Everything you can do in the Web UI can also be done through the API. There is n
 | POST | /api/config/validate | Validate test settings only |
 | GET / POST / DELETE | /api/profiles, /api/profiles/{name} | List, get, save (`{"name","config"}`) and delete settings profiles |
 | POST | /api/tests | Start a test (current settings if the body is empty). Returns the test ID |
-| POST | /api/tests/{id}/stop | Stop a test (`current` for the running test) |
+| POST | /api/tests/{id}/stop | Stop a test (`current` for the running test). A test started by another user needs `?force=1` (otherwise 409 with `started_by`) |
 | GET | /api/tests | List of test results |
 | GET / DELETE | /api/tests/{id} | Get (meta.json) or delete a test result |
 | GET | /api/tests/{id}/curve | Cumulative curve (10 ms steps) |
@@ -265,15 +383,25 @@ Everything you can do in the Web UI can also be done through the API. There is n
 | GET / PUT | /api/inject/config | Get or save the current route injection settings (PUT also returns the validation result) |
 | POST | /api/inject/validate | Validate route injection settings only. Returns the address range, prefix lengths and AS_PATH of each family |
 | POST | /api/inject/start | Start route injection (current settings if the body is empty). 409 while a test is running |
-| POST | /api/inject/stop | Stop route injection with the stop action of its settings |
+| POST | /api/inject/stop | Stop route injection with the stop action of its settings (`?force=1` when another user started it) |
 | GET | /api/inject/status | Route injection state, counters and BGP sessions (also pushed on the WebSocket every second as `inject`) |
+| POST | /api/auth/login | Log in (`{"user","password"}`; sets the session cookie). Needs this site's `Origin` header |
+| POST | /api/auth/logout | Log out |
+| GET | /api/auth/me | The logged-in user (`auth_disabled` when login is disabled) |
+| PUT | /api/auth/password | Change one's own password (`{"current","new"}`) |
+| GET / POST | /api/auth/tokens | List or issue one's own API tokens (`{"name","expires_at"}`; the token is returned once) |
+| DELETE | /api/auth/tokens/{id} | Delete one's own API token |
+| GET / POST | /api/users | List or add accounts (`{"name","display_name","role","password","expires_at"}`) (admins) |
+| PUT / DELETE | /api/users/{name} | Change (`display_name`, `role`, `disabled`, `expires_at` (null for none), `password` (reset)) or delete an account (admins) |
+| GET | /api/audit?from=&to=&user= | Operation log (dates as YYYY-MM-DD, both days included; the last 7 days by default) (admins) |
 
 ```sh
-curl -X PUT  --data @test.json http://tester:8080/api/config
-curl -X POST http://tester:8080/api/tests
-curl -X POST http://tester:8080/api/inject/start      # route injection with the current settings
-curl http://tester:8080/api/tests/20261204-153000-001
-curl -H 'Accept-Language: ja' -X POST http://tester:8080/api/config/validate --data @test.json   # messages in Japanese
+AUTH="Authorization: Bearer $TOKEN"     # an API token (see "API tokens")
+curl --cacert cert.pem -H "$AUTH" -X PUT --data @test.json https://tester:8080/api/config
+curl --cacert cert.pem -H "$AUTH" -X POST https://tester:8080/api/tests
+curl --cacert cert.pem -H "$AUTH" -X POST https://tester:8080/api/inject/start      # route injection with the current settings
+curl --cacert cert.pem -H "$AUTH" https://tester:8080/api/tests/20261204-153000-001
+curl --cacert cert.pem -H "$AUTH" -H 'Accept-Language: ja' -X POST https://tester:8080/api/config/validate --data @test.json   # messages in Japanese
 ```
 
 Error and validation messages follow the `Accept-Language` header (English if it is missing). Errors are returned as `{"error": "<message>", "error_id": "<message ID>"}`.
@@ -291,7 +419,10 @@ internal/routegen/  route generation, probe addresses, overlap checks, route inj
 internal/probe/     probe format, AF_XDP / AF_PACKET I/O, XDP program (cilium/ebpf), send pacing, arrival records
 internal/engine/    test sequence (6 states), route injection (its own state machine)
 internal/store/     result storage, metrics and cumulative curves, CSV export
-internal/api/       REST API, WebSocket (coder/websocket)
+internal/api/       REST API, WebSocket (coder/websocket), authentication middleware
+internal/auth/      local accounts, password and token hashes (argon2id), login lockout, sessions, API tokens
+internal/audit/     operation log (monthly JSON Lines files, retention)
+internal/webtls/    HTTPS certificate (the configured one, or a self-signed one kept in the data directory)
 internal/config/    system configuration (YAML, go.yaml.in/yaml/v3), test settings
 internal/i18n/      message catalog (locales/en.json, locales/ja.json) and formatting of messages
 web/                Web UI (src: TypeScript, static: HTML/CSS, dist: built files). Charts by Apache ECharts
@@ -323,6 +454,19 @@ The table lists the parts that were kept and the other differences.
 | API | Table in chapter 11 | Added: `DELETE /api/tests/{id}`, `POST /api/config/validate`, `GET /api/tests/{id}/unreached`, `/events`, `/api/system` | Needed by the Web UI |
 | XDP on port B | XDP filter on port A (port B only sends) | Port B also gets an XDP program that hands every frame to the kernel (XDP_PASS); not attached when `xdp_mode` is copy or generic. The TX sockets also get frames for receiving | ixgbe does not start AF_XDP zero-copy transmit without an XDP program (the TX wakeup fails with EINVAL). In zero-copy mode the RX buffers of the queue also come from the AF_XDP UMEM, so without frames for receiving, ARP/ND replies are dropped. Some NICs reset the link when a program is attached, so the tool waits up to 15 seconds for the link to come back |
 | Test tools | Test environment with netns + FRR | Also fakedut (a software DUT that does not need FRR) | The FIB installation rate can be controlled, which makes V-04 to V-06 easy to check |
+| Login: messages | — | Wrong password, unknown user, disabled and expired accounts all get "Incorrect user name or password"; only a lock is shown as such | Does not reveal which user names exist or their state. The operation log records the real reason. Agreed with the user |
+| Login: session cookie | HttpOnly, Secure, SameSite=Strict | Secure only over HTTPS | Safari does not keep Secure cookies from `http://127.0.0.1`, so the HTTP-on-loopback setup could not log in. Over HTTPS (every non-loopback address) the cookie is always Secure |
+| Login: HTTP on loopback | HTTP allowed only on loopback | Added `web.tls`: on loopback HTTP is the default, `tls: true` gives HTTPS with the self-signed certificate; elsewhere `tls: false` is an error | Lets the testenv setups keep plain HTTP behind an SSH tunnel. Agreed with the user |
+| Login: CSRF check | POST/PUT/DELETE check that Origin is this site | Checked for requests that use the session cookie (and for the login); a missing Origin is refused. Requests with an API token are not checked | A token is not sent by browsers automatically, so CSRF does not apply; requiring Origin would break curl |
+| Login: idle timeout | Logout after `session_idle_minutes` without activity | WebSocket messages and the status reload the Web UI does by itself (`X-RV-Background`) do not count as activity | Otherwise a page left open would never log out |
+| Login: sessions and lock | Managed by the server | Kept in memory; restarting `serve` logs everyone out and clears locks | Simple, and the server is rarely restarted. A CLI password reset (new password) also clears a lock |
+| Last admin | Cannot be disabled, deleted or demoted | Also cannot be given an expiry date (the protected admin is one that is enabled and has no expiry date) | An expiring last admin would lock everyone out later |
+| Stopping what another user started | Warning on the screen | The API returns 409 with `started_by` unless `?force=1` is given | So that scripts do not abort someone else's test without noticing. Agreed with the user |
+| Changing one's own password | End that user's sessions | The session making the change stays; other sessions end. API tokens stay valid | Agreed with the user |
+| Expiry dates | Optional expiry | A date: the account or token works through the end of that day (local time). Tokens may have no expiry | Agreed with the user (token expiry optional) |
+| `routevolley user` must-change | Accounts created or reset by an admin change the password at the first login | CLI: not for admin accounts (the admin typed the password on the tester), yes for user accounts; `-must-change` / `-no-must-change` override | Agreed with the user |
+| User names | — | 1–32 characters of a-z, 0-9, `.`, `_`, `-`, starting with a letter or digit; cannot be changed | Names appear in URLs and in the operation log; a fixed name keeps the log unambiguous |
+| Self-signed certificate | Made and kept in the data directory | Valid 825 days, made again within 30 days of expiry or when the listen address is not covered | 825 days is the longest macOS/iOS accept for a certificate a user trusts |
 | Route injection: placing prefixes (internet distribution) | After shuffling, each prefix goes to the next aligned address after the previous one | Each prefix goes to the lowest free aligned block; gaps left by alignment are filled by later prefixes | Placing after the previous prefix wastes the gaps: 1 million IPv4 routes of /16–/24 would use 83% of the usable space instead of 55%, and a minimum of /8 would not fit at all. Agreed with the user |
 
 ## What has been checked in development
@@ -385,6 +529,12 @@ The addresses are the examples of the design document.
 - One prefix was never reached in every test. The DUT itself used an address in it (see "Prepare the DUT"), not a problem of the tool
 - The same tests run from the Web UI (checked by the user)
 
+Checked for login and accounts (2026-12-12, on macOS):
+
+- `go vet ./...`, `go test ./...` and `make web`. Unit tests: argon2id hashes, the account file (mode, changes by another process), the lock (5 failures, 15 minutes, unknown names, unlock by reset), expiry, disabling, the last admin, session idle timeout and invalidation (password change keeps the current session), tokens, the middleware (public paths, 401/403, Origin), the cookie attributes over HTTP and HTTPS, closing the WebSocket when the session ends, background requests not keeping a session, the conditions for HTTP and `auth.disabled`, the self-signed certificate, the operation log and its retention, and that route injection is not written to the operation log
+- `routevolley user add/list/disable` and `serve` over HTTPS with a self-signed certificate; login, token and the operation log with curl
+- In Chrome with sample results, in English and Japanese: the login page and its error, the instructions when there are no accounts, adding an account, the forced password change at the first login, API tokens, the operation log, and who started and aborted tests on the result list, details and comparison
+
 ## Items to verify on real hardware
 
 ### Phase 1 (AF_XDP performance)
@@ -423,6 +573,13 @@ The addresses are the examples of the design document.
 - [ ] After Stop, the routes are gone from the DUT with both stop actions (withdraw, then close; close right away)
 - [ ] Holding for a long time (hours) keeps the sessions up
 
+### Login and accounts (F-19)
+
+- [ ] On the test machine with fakedut, in English and Japanese: create the admin with the CLI → log in → create a temporary account and let it expire → start a test as another user, see the warning as the other user and abort it → the result shows who started and who aborted it → the operation log has these records
+- [ ] HTTPS with the self-signed certificate: the fingerprint logged at start matches the browser's; the same certificate is used after a restart
+- [ ] Disabling an account with `routevolley user disable` while `serve` runs logs the user out of the Web UI at once
+- [ ] Old results (without `started_by`) are shown as before
+
 ## License
 
 MIT License ([LICENSE](LICENSE))
@@ -434,7 +591,9 @@ The binary includes the following third-party software. The full license texts a
 | [cilium/ebpf](https://github.com/cilium/ebpf) | MIT | Loading and attaching the XDP program |
 | [coder/websocket](https://github.com/coder/websocket) | ISC | Progress push (WebSocket) |
 | [go.yaml.in/yaml/v3](https://github.com/yaml/go-yaml) | MIT / Apache-2.0 | Reading the system configuration |
-| [golang.org/x/sys](https://pkg.go.dev/golang.org/x/sys) | BSD-3-Clause | Used by cilium/ebpf |
+| [golang.org/x/crypto](https://pkg.go.dev/golang.org/x/crypto) | BSD-3-Clause | argon2id hashes of passwords and API tokens |
+| [golang.org/x/term](https://pkg.go.dev/golang.org/x/term) | BSD-3-Clause | Reading passwords on the terminal (`routevolley user`) |
+| [golang.org/x/sys](https://pkg.go.dev/golang.org/x/sys) | BSD-3-Clause | Used by cilium/ebpf and golang.org/x/term |
 | [Apache ECharts](https://echarts.apache.org/) | Apache-2.0 | Charts in the Web UI |
 | [ZRender](https://github.com/ecomfe/zrender) | BSD-3-Clause | Used by ECharts |
 | [tslib](https://github.com/microsoft/tslib) | 0BSD | Used by ECharts |
