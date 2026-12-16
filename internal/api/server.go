@@ -22,6 +22,7 @@ import (
 	"github.com/kt-yamaguchi/routevolley/internal/config"
 	"github.com/kt-yamaguchi/routevolley/internal/engine"
 	"github.com/kt-yamaguchi/routevolley/internal/i18n"
+	"github.com/kt-yamaguchi/routevolley/internal/netcfg"
 	"github.com/kt-yamaguchi/routevolley/internal/routegen"
 	"github.com/kt-yamaguchi/routevolley/internal/store"
 )
@@ -33,6 +34,7 @@ type Server struct {
 	ui          fs.FS
 	auth        *auth.Service
 	audit       *audit.Log
+	ports       *netcfg.Manager
 	idleMinutes int
 }
 
@@ -41,11 +43,18 @@ type Options struct {
 	Auth        *auth.Service // nil: no login (auth.disabled, loopback only)
 	Audit       *audit.Log    // nil: no operation log
 	IdleMinutes int           // session idle timeout, shown to the Web UI
+	// Ports is the port settings manager that serve started with (and gave
+	// to the engine). nil: a new one for the system configuration.
+	Ports *netcfg.Manager
 }
 
 // New creates the API server. ui is the static Web UI file system.
 func New(eng *engine.Engine, st *store.Store, ui fs.FS, opt Options) *Server {
-	return &Server{eng: eng, st: st, ui: ui, auth: opt.Auth, audit: opt.Audit, idleMinutes: opt.IdleMinutes}
+	if opt.Ports == nil {
+		sys := eng.System()
+		opt.Ports = netcfg.NewManager(st.Dir(), sys.Ports.A.Ifname, sys.Ports.B.Ifname, sys.Web.Listen)
+	}
+	return &Server{eng: eng, st: st, ui: ui, auth: opt.Auth, audit: opt.Audit, ports: opt.Ports, idleMinutes: opt.IdleMinutes}
 }
 
 // Handler returns the HTTP handler.
@@ -76,6 +85,8 @@ func (s *Server) Handler() http.Handler {
 	m.HandleFunc("POST /api/inject/start", s.startInject)
 	m.HandleFunc("POST /api/inject/stop", s.stopInject)
 	m.HandleFunc("GET /api/inject/status", s.injectStatus)
+	m.HandleFunc("GET /api/ports", s.getPorts)
+	m.HandleFunc("PUT /api/ports/{port}", s.putPort)
 	m.HandleFunc("GET /api/ws", s.ws)
 	m.HandleFunc("GET /api/i18n/{lang}", s.catalog)
 	m.HandleFunc("POST /api/auth/login", s.login)
@@ -182,36 +193,43 @@ func (s *Server) defaultConfig(w http.ResponseWriter, r *http.Request) {
 
 // validationResult reports whether a configuration can be run.
 type validationResult struct {
-	OK      bool               `json:"ok"`
-	Error   string             `json:"error,omitempty"`    // in the language of the request
-	ErrorID string             `json:"error_id,omitempty"` // message ID of Error
-	Config  *config.TestConfig `json:"config,omitempty"`
-	Routes  int                `json:"routes,omitempty"`
+	OK       bool               `json:"ok"`
+	Error    string             `json:"error,omitempty"`    // in the language of the request
+	ErrorID  string             `json:"error_id,omitempty"` // message ID of Error
+	Config   *config.TestConfig `json:"config,omitempty"`
+	Routes   int                `json:"routes,omitempty"`
+	Warnings []i18n.Message     `json:"warnings,omitempty"` // e.g. a BGP peer outside port A's subnet
 }
 
-// checkCfg returns the number of routes, or why the configuration cannot run.
-func checkCfg(c *config.TestConfig) (int, error) {
-	res, err := c.Resolve()
+// checkCfg returns the number of routes and the warnings, or why the
+// configuration cannot run with the current port settings.
+func checkCfg(c *config.TestConfig, ports config.PortAddrs) (int, []i18n.Message, error) {
+	res, err := c.Resolve(ports)
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	if _, err := routegen.Generate(res.Specs); err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	n := 0
 	for _, b := range res.Specs {
 		n += b.Count
 	}
-	return n, nil
+	return n, res.Warnings, nil
 }
 
-func validateCfg(r *http.Request, c *config.TestConfig) validationResult {
-	n, err := checkCfg(c)
+func (s *Server) validateCfg(r *http.Request, c *config.TestConfig) validationResult {
+	addrs, err := s.eng.PortAddrs()
+	var n int
+	var warns []i18n.Message
+	if err == nil {
+		n, warns, err = checkCfg(c, addrs)
+	}
 	if err != nil {
 		e := newAPIError(r, err)
 		return validationResult{Error: e.Error, ErrorID: e.ErrorID, Config: c}
 	}
-	return validationResult{OK: true, Config: c, Routes: n}
+	return validationResult{OK: true, Config: c, Routes: n, Warnings: warns}
 }
 
 func (s *Server) putConfig(w http.ResponseWriter, r *http.Request) {
@@ -231,7 +249,7 @@ func (s *Server) putConfig(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, r, http.StatusInternalServerError, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, validateCfg(r, c))
+	writeJSON(w, http.StatusOK, s.validateCfg(r, c))
 }
 
 func (s *Server) validate(w http.ResponseWriter, r *http.Request) {
@@ -246,7 +264,7 @@ func (s *Server) validate(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, validationResult{Error: e.Error, ErrorID: e.ErrorID})
 		return
 	}
-	writeJSON(w, http.StatusOK, validateCfg(r, c))
+	writeJSON(w, http.StatusOK, s.validateCfg(r, c))
 }
 
 func (s *Server) listProfiles(w http.ResponseWriter, r *http.Request) {
@@ -325,7 +343,11 @@ func (s *Server) startTest(w http.ResponseWriter, r *http.Request) {
 		}
 		explicit = true
 	}
-	if _, err := checkCfg(c); err != nil {
+	addrs, err := s.eng.PortAddrs()
+	if err == nil {
+		_, _, err = checkCfg(c, addrs)
+	}
+	if err != nil {
 		s.record(r, audit.OpTestStart, "", err)
 		writeErr(w, r, http.StatusBadRequest, err)
 		return
@@ -431,12 +453,11 @@ func (s *Server) curve(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) table(m *store.Meta) (*routegen.Table, error) {
-	cfg := m.Config
-	res, err := cfg.Resolve()
+	specs, err := m.Config.Specs()
 	if err != nil {
 		return nil, err
 	}
-	return routegen.Generate(res.Specs)
+	return routegen.Generate(specs)
 }
 
 func (s *Server) unreached(w http.ResponseWriter, r *http.Request) {

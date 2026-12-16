@@ -25,11 +25,20 @@ grep -qx CLAUDE.local.md .git/info/exclude || echo CLAUDE.local.md >> .git/info/
 - 性能目標: 200万パケット/秒を取りこぼしなく送受信（10GbE、AF_XDPゼロコピー）
 - 開発フェーズ: 1 AF_XDP性能検証 / 2 BGP / 3 試験エンジン / 4 Web画面とAPI / 5 実機検証と拡張機能（F-13〜F-17）
 - 17章: 経路印加（F-18）。ポートAのBGPだけで経路を広報し、停止まで維持する（トラフィック・計測・保存なし、収束試験とは排他）
+- 19章: ポート設定（F-20）。ポートA・BのVLAN・IPv4・IPv6 を Web画面・API・CLI からツールが設定する（試験設定・印加設定・プロファイルからテスタ側アドレスを削除）
 - 初版の範囲外: 拡張機能 F-13〜F-17（取り消し収束、フルルート模擬、MRT、広報レート制御、自動繰り返し）、Webログイン認証（後に F-19 として実装）、PDF出力
 - 動作OSは Ubuntu 24.04。接続は eBGP のみ（iBGP不要）
 - 仕様に曖昧な点があれば実装前に質問する。設計書と異なる実装にした場合は理由を README「設計書との差分」に記録する
 
 ## 現状（2026-12-12 時点）
+
+- ポート設定（F-20）を `feature/port-settings`（`feature/auth` から分岐）に実装（2026-12-12、未 push。PR はユーザーの確認後。PR の base を feature/auth にするか main にするかも確認する）。
+  macOS で `go vet`（Linux 向けも）/ `go test` / `make web`、CLI と Chrome（英語・日本語）での画面を確認した。
+  2026-12-17 に2台目の検証機（Ubuntu 22.04.5、カーネル 5.15。接続名などは CLAUDE.local.md）で fakedut と veth だけを使って確認した（README「開発環境で確認したこと」）。
+  bgptester（Ubuntu 24.04、カーネル 6.8）と実ポートでの VLAN は未確認。デフォルトルートのあるポートでの起動拒否と、再起動後の反映も未確認。
+  ユーザーと決めたこと: rx-vlan-offload は試験の後も止めたまま。serve 起動時に ports.json を反映できなければ警告して起動を続ける（安全確認に当たれば止める）。
+  CLI の run・inject も起動時に反映する。最初の起動では恒久のアドレスを優先し、それでも複数あれば最初の1つを採って警告する。
+  自分で決めたこと（README の差分表）: Linux 以外では保存のみ。ports.lock でプロセスをまたいで排他（試験・印加中は共有、変更は排他）。RA で学習したデフォルトルートは警告だけ
 
 - フェーズ1〜4を実装済み。フェーズ5（実機検証）は、実機DUT（1GbE）で100万経路までの試験が済んだ（2026-12-11。詳細は README「開発環境で確認したこと」の「実機DUTで確認したこと」）
 - 経路印加（F-18）を実装済み（2026-12-11、PR #8 で main にマージ）。開発時の確認は README「開発環境で確認したこと」。
@@ -51,7 +60,7 @@ grep -qx CLAUDE.local.md .git/info/exclude || echo CLAUDE.local.md >> .git/info/
 - **Git の状態**: PR #1（ライブラリ差し替え）、PR #2（README 更新・ライセンス同梱・英語版 README）、PR #3（事前チェックで停止したときの終了メッセージ）、
   PR #4（検証機での確認結果）、PR #5（英語・日本語の2言語対応）、PR #7（CLAUDE.md）、PR #8（経路印加 F-18）、PR #10（CLAUDE.local.md）、
   PR #11（ixgbe でのゼロコピー送信の修正）は main にマージ済み。検証機の `~/RouteVolley` は PR #11 と同じコードでビルド済み（2026-12-11）。
-  `feature/auth`（F-19）はコミット済み・未 push（2026-12-12）
+  `feature/auth`（F-19）はコミット済み・未 push（2026-12-12）。`feature/port-settings`（F-20、feature/auth から分岐）もコミット済み・未 push
 - macOS でも `go vet` / `go test` が通る（probe の Linux 専用部分はビルドタグで分け、他OSでは `probe_other.go` のスタブがエラーを返す。fakedut は Linux 専用）
 - 確認済み（2026-12-11、検証機。詳細は README「開発環境で確認したこと」）: `go vet` / `go test`、cilium/ebpf 版XDPプログラム（`XDPFilter`）、lo での AF_XDP（`Loopback`）、
   fakedut 相手の IPv4 5万＋IPv6 5万経路の試験と V-05（`-default`）・V-06（`-reject`）、`testenv/setup.sh`（FRR 8.4.4）で V-03（5万＋5万）と取り消し、FRR 相手の10回連続実行（V-07）
@@ -70,6 +79,10 @@ grep -qx CLAUDE.local.md .git/info/exclude || echo CLAUDE.local.md >> .git/info/
 3. 拡張機能 F-13〜F-17（優先度はユーザーが決める）
 4. ログイン認証（F-19）: 検証機で fakedut 相手に英語・日本語で確認（CLI で管理者作成 → ログイン → 期限付きアカウントの失効 → 別の利用者が開始した試験を警告を見て中止 →
    結果に開始者・中止者 → 操作ログ）。確認後に PR（ユーザーの確認を取ってから）。検証機の実際の待ち受けアドレス・証明書の置き場所を CLAUDE.local.md に書く
+5. ポート設定（F-20）: bgptester（Ubuntu 24.04）でも fakedut 相手に確認（README のチェックリスト。2台目の検証機では確認済み）。実ポートと同じアドレスを fakedut の veth に付けると重なりで拒否されるので、
+   `fakedut -net-a 192.0.2.8/30 -net-b 198.51.100.8/30 -net-a6 2001:db8:1a::/64 -net-b6 2001:db8:1b::/64` のように別のサブネットにし、data_dir も実機用と分ける。
+   実ポート（enp59s0f0/f1）での VLAN の確認はユーザーと相談してから。確認後に PR（ユーザーの確認を取ってから）。
+   実機用の serve を F-20 のコードで起動し直すと、最初の起動で enp59s0f0/f1 の今のアドレスから ports.json を作る（以後はツールがアドレスを管理する）
 
 ## 検証機
 
@@ -87,7 +100,7 @@ grep -qx CLAUDE.local.md .git/info/exclude || echo CLAUDE.local.md >> .git/info/
 ## 構成
 
 ```
-cmd/routevolley/    serve（Web＋エンジン、HTTPS）/ run（CLI試験）/ inject（CLI経路印加）/ user（アカウント管理、user.go）/ version
+cmd/routevolley/    serve（Web＋エンジン、HTTPS）/ run（CLI試験）/ inject（CLI経路印加）/ user（アカウント管理、user.go）/ port（ポート設定、port.go）/ version
 cmd/probe-bench/    フェーズ1の性能検証ツール
 internal/bgp/       BGPスピーカー。msg.go（OPEN等）、update.go（UPDATE事前組み立て、COMMUNITY・LARGE_COMMUNITY・AS4_PATH）、session.go（FSM、keepalive、WriteStream / 中断できる WriteStreamContext）
 internal/routegen/  経路ブロック → プレフィックス表（ID = 添字）、プローブアドレス、重なり検証。
@@ -102,11 +115,15 @@ internal/api/       REST（Go 1.22 の ServeMux パターン）、WebSocket は 
 internal/auth/      ローカルアカウント（users.json、flock＋一時ファイルの rename）、argon2id（hash.go）、Authenticator インタフェース、
                     Service（ログイン・ロックアウト・最後の管理者の保護）、session.go（メモリ上のセッション、epoch で無効化）、token.go（API トークン）
 internal/audit/     操作ログ（<data_dir>/audit/ の月ごとの JSON Lines、保持日数で削除）。操作の種類は ui.audit.op.* のメッセージID
+internal/netcfg/    ポート設定（F-20）。settings.go（PortSettings、ports.json の形、アドレスの解釈）、state.go（カーネルの状態の Snapshot）、
+                    check.go（Safety・Validate・Plan・Initial・Diff。純粋な関数で macOS でもテストできる）、store.go（ports.json と ports.lock）、
+                    manager.go（Startup・Set・Acquire・Status）、nl_linux.go（netlink。fakedut も使う）、kernel_linux.go（sysctl、networkd の判定、ethtool の rx/tx-vlan-offload）
 internal/webtls/    HTTPS の証明書（指定ファイル、または <data_dir>/tls/ の自己署名証明書の作成・再利用、フィンガープリント）
 internal/config/    システム設定（go.yaml.in/yaml/v3、未知のキーはエラー）、試験設定と検証（Resolve）、inject.go（経路印加設定）
 internal/i18n/      メッセージカタログ（locales/en.json・ja.json、go:embed）、Message（ID＋引数）、i18n.New のエラー、Accept-Language・-lang の解釈
 web/                src（TypeScript、フレームワークなし、グラフは ECharts）、static（index.html, style.css）、dist（esbuild で1ファイルにまとめたもの、コミット対象、go:embed）
-testenv/            setup.sh（netns＋FRR）、fakedut（FRR不要のソフトウェアDUT、veth と netns を自作。-show-attrs で受信した属性を表示）
+testenv/            setup.sh（netns＋FRR、up -vlan N）、fakedut（FRR不要のソフトウェアDUT、veth と netns を自作。-show-attrs で受信した属性を表示、-vlan N）。
+                    どちらもテスタ側のアドレスは設定しない（ポート設定で入れる）
 ```
 
 ## コマンド
@@ -120,6 +137,8 @@ make web                # web/src や web/static、依存ライブラリを変�
 sudo RV_LO_TEST=afxdp go test ./internal/probe -run Loopback -v   # lo で AF_XDP 受信の確認（root）
 sudo bin/fakedut -rate 20000 &  sudo bin/routevolley run -c testenv/fakedut/config.yaml -t <試験設定.json>
 sudo bin/routevolley user add -admin -c <設定> <名前>   # 最初の管理者（ほかに user passwd / list / disable / enable）
+sudo bin/routevolley port show -c <設定>                # ポート設定と実際の状態
+sudo bin/routevolley port set -c <設定> a -ipv4 192.0.2.1/30 -ipv6 2001:db8:a::1/64 [-vlan N|none]
 ```
 
 macOS で Web画面を確認する方法: `go build -o <一時ディレクトリ>/routevolley ./cmd/routevolley` して、ポートを `lo0` / `en0`、`data_dir` を一時ディレクトリにした
@@ -154,7 +173,15 @@ macOS で Web画面を確認する方法: `go build -o <一時ディレクトリ
 
 - 設計書の例のアドレス 192.0.2.0/30 は、環境によっては既存ネットワークと衝突する（開発環境の上流がそうだった）。fakedut は `-net-a` で変えられる
 - 単一キューのインターフェース（lo など）で、同じキューに AF_XDP の送信と受信を両方結び付けると EBUSY になる（実運用はポートA・Bが別NICなので問題ない）
-- ツールはインターフェースにアドレスを設定しない。未設定なら `ip addr add` の例を出してエラーにする
+- F-20 からツールがポートのアドレス・VLAN を設定する（以前は設定せず確認だけ）。ポートの他のアドレスは IPv6 リンクローカル以外すべて外す。ルーティングテーブルは触らない。
+  デフォルトルート・Web の待ち受けアドレスがあるポート、ループバック、bond/bridge のメンバー、自分が作っていない VLAN の親は起動時にエラー（管理用ポートを守るため。テストで緩めない）
+- fakedut・setup.sh の veth は起動のたびに作り直されるので、テスタ側のアドレスは試験・印加の開始時（Acquire）に ports.json から設定し直される
+- veth で VLAN を使うとき、送信側の tx-vlan-offload が有効だとタグはフレームではなく skb のメタデータで相手に渡り、相手の XDP からタグが見えない。
+  fakedut は DUT 側の veth の tx-vlan-offload を止め（`netcfg.DisableTxVLANOffload`）、プローブはタグをフレームに書いて dutA から送る。setup.sh は `ethtool -K dutA txvlan off`
+- VLAN のプローブは AF_XDP では物理インターフェースでタグ付きのフレーム、AF_PACKET では VLAN サブインターフェース（`probe.Options.VLANIfname`）。ポートAの rx-vlan-offload は止めたまま戻さない
+- 試験設定の JSON にある古い `port_a.ipv4` などは `DropLegacy` で読み捨てる（`port_a` は `LegacyAddrs`、`port_b` の ipv4/ipv6 は `LegacyIPv4/6`）。結果の詳細画面は `meta.ports` が無ければ古い試験設定のアドレスを表示する
+- 検証機で `sudo pkill -f "<パターン>"` を ssh 越しに実行すると、パターンが ssh で実行中の bash のコマンド行にも一致してその接続ごと殺す。`[r]outevolley` のように括弧で一致を避ける
+- `TestInjectEstablishTimeout` は並列で重いときにまれに落ちる（以前からのタイミングの問題。単独で再実行すると通る）
 - 起動時に既に別のXDPプログラムが付いていると装着に失敗する（`ip link set dev X xdp off`）。RouteVolley のXDPは BPF link なのでプロセス終了で自動的に外れる
 - `POST /api/tests` は本文が空・`{}`・`null` なら現在の設定で開始。検証を通った設定だけを「現在の設定」として保存する
 - 送信遅延の判定は周期の1%（最低1ms）の許容あり（README の差分表参照）

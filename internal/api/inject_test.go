@@ -38,6 +38,7 @@ func do(t *testing.T, method, url, body, acceptLang string, v any) int {
 
 func TestInjectAPI(t *testing.T) {
 	srv, st := serverStore(t)
+	writePorts(t, st, testPorts)
 	u := srv.URL + "/api/inject"
 
 	var c config.InjectConfig
@@ -75,11 +76,11 @@ func TestInjectAPI(t *testing.T) {
 	// Port A (rvtestA) does not exist: the start fails with the reason,
 	// which the status keeps.
 	var e apiError
-	if code := do(t, "POST", u+"/start", "", "", &e); code != 400 || e.ErrorID != "err.engine.no_port_if" {
+	if code := do(t, "POST", u+"/start", "", "", &e); code != 400 || e.ErrorID != "err.ports.no_interface" {
 		t.Fatalf("start %d %+v", code, e)
 	}
 	var s engine.InjectStatus
-	if do(t, "GET", u+"/status", "", "", &s) != 200 || s.State != engine.InjStopped || s.ErrorMsg == nil || s.ErrorMsg.ID != "err.engine.no_port_if" {
+	if do(t, "GET", u+"/status", "", "", &s) != 200 || s.State != engine.InjStopped || s.ErrorMsg == nil || s.ErrorMsg.ID != "err.ports.no_interface" {
 		t.Fatalf("status %+v", s)
 	}
 	if code := do(t, "POST", u+"/stop", "", "", &e); code != 409 || e.ErrorID != "err.engine.inject_not_running" {

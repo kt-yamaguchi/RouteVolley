@@ -3,7 +3,6 @@ package engine
 import (
 	"context"
 	"errors"
-	"net"
 	"net/netip"
 	"strconv"
 	"sync"
@@ -14,7 +13,7 @@ import (
 	"github.com/kt-yamaguchi/routevolley/internal/clock"
 	"github.com/kt-yamaguchi/routevolley/internal/config"
 	"github.com/kt-yamaguchi/routevolley/internal/i18n"
-	"github.com/kt-yamaguchi/routevolley/internal/probe"
+	"github.com/kt-yamaguchi/routevolley/internal/netcfg"
 	"github.com/kt-yamaguchi/routevolley/internal/routegen"
 	"github.com/kt-yamaguchi/routevolley/internal/store"
 )
@@ -97,9 +96,9 @@ type InjectPlan struct {
 
 // PlanInject validates the configuration and generates its routes. It is
 // what POST /api/inject/validate shows and what InjectStart uses.
-func PlanInject(c config.InjectConfig) (*InjectPlan, error) {
+func PlanInject(c config.InjectConfig, ports config.PortAddrs) (*InjectPlan, error) {
 	c.Defaults()
-	res, err := c.Resolve()
+	res, err := c.Resolve(ports)
 	if err != nil {
 		return nil, err
 	}
@@ -152,6 +151,7 @@ type injector struct {
 	e       *Engine
 	cfg     config.InjectConfig
 	plan    *InjectPlan
+	lease   *netcfg.Lease // the ports are held until the injection ends
 	sess    []*injSess
 	stop    chan struct{} // closed by InjectStop
 	stopped chan struct{} // closed when the injection has ended
@@ -216,11 +216,28 @@ func (e *Engine) injEvent(id string, kv ...any) {
 // another injection is running.
 // by (may be nil) is shown as who started it while it runs.
 func (e *Engine) InjectStart(c config.InjectConfig, by *store.Actor) error {
-	plan, err := PlanInject(c)
+	e.mu.Lock()
+	switch {
+	case e.prog.State != Idle || e.runDone != nil:
+		e.mu.Unlock()
+		return ErrTestRunning
+	case e.injRun != nil:
+		e.mu.Unlock()
+		return ErrInjectBusy
+	}
+	e.mu.Unlock()
+	// apply the port settings again (only what differs) and keep them
+	// unchanged until the injection ends
+	lease, pa, pb, changes, err := e.ports.Acquire()
+	for _, ch := range changes {
+		e.injEvent("ev.ports_applied", "change", ch)
+	}
+	var plan *InjectPlan
 	if err == nil {
-		err = checkPortA(e.sys.Ports.A.Ifname, plan.Resolved)
+		plan, err = PlanInject(c, portAddrs(pa, pb))
 	}
 	if err != nil {
+		lease.Release()
 		// A settings error ends the attempt in the stopped state with the
 		// reason shown, unless something else is running.
 		m := i18n.Of(err)
@@ -240,13 +257,18 @@ func (e *Engine) InjectStart(c config.InjectConfig, by *store.Actor) error {
 	e.mu.Lock()
 	if e.prog.State != Idle || e.runDone != nil {
 		e.mu.Unlock()
+		lease.Release()
 		return ErrTestRunning
 	}
 	if e.injRun != nil {
 		e.mu.Unlock()
+		lease.Release()
 		return ErrInjectBusy
 	}
-	in := &injector{e: e, cfg: c, plan: plan, stop: make(chan struct{}), stopped: make(chan struct{}), startNs: clock.Now()}
+	for _, w := range plan.Resolved.Warnings {
+		e.injEvent("ev.warning", "message", w)
+	}
+	in := &injector{e: e, cfg: c, plan: plan, lease: lease, stop: make(chan struct{}), stopped: make(chan struct{}), startNs: clock.Now()}
 	in.planSessions()
 	now := time.Now()
 	e.injRun = in
@@ -295,24 +317,6 @@ func (e *Engine) InjectWait() {
 	if in != nil {
 		<-in.stopped
 	}
-}
-
-// checkPortA verifies that port A exists and has the addresses used as
-// NEXT_HOP (the same check as the convergence test). Unlike the test, no
-// kernel setting is changed: no probe traffic is involved.
-func checkPortA(ifname string, r *config.InjectResolved) error {
-	if _, err := net.InterfaceByName(ifname); err != nil {
-		return i18n.New("err.engine.no_port_if", "port", "A", "ifname", ifname)
-	}
-	for _, p := range []netip.Prefix{r.A4, r.A6} {
-		if (p == r.A4 && r.V4 == nil) || (p == r.A6 && r.V6 == nil) || !p.IsValid() {
-			continue
-		}
-		if !probe.InterfaceHasAddr(ifname, p.Addr()) {
-			return i18n.New("err.engine.no_addr", "port", "A", "ifname", ifname, "addr", p.Addr(), "prefix", p)
-		}
-	}
-	return nil
 }
 
 func (in *injector) planSessions() {
@@ -425,6 +429,7 @@ func (in *injector) run() {
 	e.inj.StartedAt, e.inj.StartedBy = nil, nil
 	e.injRun = nil
 	e.mu.Unlock()
+	in.lease.Release()
 	e.injUpdate(nil)
 	e.injEvent("ev.inject.state", "state", i18n.M("state.inject."+string(InjStopped)))
 	close(in.stopped)

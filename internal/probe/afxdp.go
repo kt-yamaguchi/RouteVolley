@@ -306,7 +306,7 @@ func openXDPTx(ifname string, o Options) (TxPort, error) {
 	if n <= 0 || n > nq {
 		n = min(max(n, 1), nq)
 	}
-	p := &xdpTxPort{info: PortInfo{Ifname: ifname, MAC: ifi.HardwareAddr.String(), Driver: "afxdp", Queues: n, NICQ: nq}}
+	p := &xdpTxPort{info: PortInfo{Ifname: ifname, MAC: ifi.HardwareAddr.String(), Driver: "afxdp", Queues: n, NICQ: nq, VLAN: o.VLAN}}
 	if o.XDPMode != "copy" && o.XDPMode != "generic" {
 		// Zero-copy may be used: attach an XDP_PASS program so that drivers
 		// that need one for AF_XDP zero-copy TX (ixgbe) can send.
@@ -467,7 +467,7 @@ func openXDPRx(ifname string, o Options) (RxPort, error) {
 	}
 	nq, _ := NICQueues(ifname)
 	p := &xdpRxPort{
-		info: PortInfo{Ifname: ifname, MAC: ifi.HardwareAddr.String(), Driver: "afxdp", NICQ: nq}}
+		info: PortInfo{Ifname: ifname, MAC: ifi.HardwareAddr.String(), Driver: "afxdp", NICQ: nq, VLAN: o.VLAN}}
 	// Sockets on every NIC queue so that probes spread by RSS are not
 	// lost (design ch.9). Queues option can only reduce it on purpose.
 	n := nq
@@ -475,7 +475,7 @@ func openXDPRx(ifname string, o Options) (RxPort, error) {
 		n = o.Queues
 	}
 	p.info.Queues = n
-	if p.filter, err = loadXDPFilter(nq, o.UDPPort, xdpPass); err != nil {
+	if p.filter, err = loadXDPFilter(nq, o.UDPPort, o.VLAN, xdpPass); err != nil {
 		return nil, err
 	}
 	// Attach: native mode first unless generic is requested.

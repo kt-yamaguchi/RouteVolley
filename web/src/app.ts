@@ -1,6 +1,6 @@
-import { api, connectWS, setAuthHandler, Actor, ApiError, AuditRecord, Block, Curve, Ev, FamilyPlan, InjectConfig, InjectRoutes, InjectValidation, LivePoint, Me, Meta, Metrics, Progress, Status, Summary, TestConfig, TokenInfo, UserInfo, WsMessage } from "./api.js";
+import { api, connectWS, setAuthHandler, Actor, ApiError, AuditRecord, Block, Curve, Ev, FamilyPlan, InjectConfig, InjectRoutes, InjectValidation, Link, LivePoint, Me, Meta, Metrics, PortRecord, PortSettings, PortsStatus, Progress, Status, Summary, TestConfig, TokenInfo, UserInfo, WsMessage } from "./api.js";
 import { fmtSec, LineChart, Series } from "./chart.js";
-import { currentLang, esc, fmtDate, fmtInt, fmtMs, fmtNum, Lang, msgText, NBSP, setLang, t, th } from "./i18n.js";
+import { currentLang, esc, fmtDate, fmtInt, fmtMs, fmtNum, Lang, Msg, msgText, NBSP, setLang, t, th } from "./i18n.js";
 
 // ---- helpers ---------------------------------------------------------------
 
@@ -177,7 +177,7 @@ async function route() {
   const h = location.hash.replace(/^#/, "") || "/";
   const [path, query] = h.split("?");
   const params = new URLSearchParams(query ?? "");
-  const navs = ["config", "run", "inject", "users", "audit", "password", "tokens"];
+  const navs = ["config", "run", "inject", "ports", "users", "audit", "password", "tokens"];
   const first = path.split("/")[1] ?? "";
   const nav = navs.includes(first) ? first : first === "results" || first === "compare" ? "results" : "dashboard";
   $$("[data-nav]", document).forEach((a) => a.classList.toggle("active", a.dataset.nav === nav));
@@ -199,6 +199,7 @@ async function route() {
   else if (path === "/config") cleanup = await configView();
   else if (path === "/run") cleanup = await runView();
   else if (path === "/inject") cleanup = await injectView();
+  else if (path === "/ports") cleanup = await portsView();
   else if (path === "/results") cleanup = await resultsView();
   else if ((m = path.match(/^\/results\/([\d-]+)$/))) cleanup = await detailView(m[1]);
   else if (path === "/compare") cleanup = await compareView((params.get("ids") ?? "").split(",").filter(Boolean));
@@ -272,20 +273,15 @@ function blockRow(b: Block, i: number): string {
     <td><button type="button" class="danger" data-del="${i}" aria-label="${esc(t("ui.cfg.delete_block", { n: i + 1 }))}">${esc(t("ui.delete"))}</button></td></tr>`;
 }
 
-function configForm(c: TestConfig): string {
+function configForm(c: TestConfig, ports: PortsStatus | undefined): string {
   const f = (label: string, name: string, val: unknown, attrs = "", hint = "") =>
     `<label class="f">${esc(label)}<input name="${name}" value="${esc(val)}" ${attrs}>${hint ? `<span class="hint">${esc(hint)}</span>` : ""}</label>`;
   const chk = (label: string, name: string, v: boolean) => `<label class="f check"><input type="checkbox" name="${name}" ${v ? "checked" : ""}>${esc(label)}</label>`;
   const sel = (label: string, name: string, v: string, opts: [string, string][]) =>
     `<label class="f">${esc(label)}<select name="${name}">${opts.map(([o, l]) => `<option value="${o}" ${o === v ? "selected" : ""}>${esc(l)}</option>`).join("")}</select></label>`;
   return `
-  <fieldset><legend>${esc(t("ui.cfg.port_a"))}</legend><div class="fields">
-    ${f(t("ui.cfg.ipv4_addr"), "port_a.ipv4", c.port_a.ipv4, 'placeholder="192.0.2.1/30"')}
-    ${f(t("ui.cfg.ipv6_addr"), "port_a.ipv6", c.port_a.ipv6, 'placeholder="2001:db8:a::1/64"')}
-  </div><p class="hint">${esc(t("ui.cfg.addr_hint"))}</p></fieldset>
+  <fieldset><legend>${esc(t("ui.cfg.ports"))}</legend><div id="ports-summary">${portsSummary(ports, ["a", "b"])}</div></fieldset>
   <fieldset><legend>${esc(t("ui.cfg.port_b"))}</legend><div class="fields">
-    ${f(t("ui.cfg.ipv4_addr"), "port_b.ipv4", c.port_b.ipv4, 'placeholder="198.51.100.1/30"')}
-    ${f(t("ui.cfg.ipv6_addr"), "port_b.ipv6", c.port_b.ipv6, 'placeholder="2001:db8:b::1/64"')}
     ${f(t("ui.cfg.gw4"), "port_b.gateway4", c.port_b.gateway4, 'placeholder="198.51.100.2"')}
     ${f(t("ui.cfg.gw6"), "port_b.gateway6", c.port_b.gateway6, 'placeholder="2001:db8:b::2"')}
   </div></fieldset>
@@ -366,14 +362,16 @@ async function configView(): Promise<Cleanup> {
     <div class="actions"><button class="primary" id="save">${esc(t("ui.cfg.save"))}</button><button id="reset">${esc(t("ui.cfg.reset"))}</button><a href="#/run"><button type="button">${esc(t("ui.go_run"))}</button></a></div>`;
   cfg.blocks = cfg.blocks ?? [];
   const form = $("#cfg") as HTMLFormElement;
-  const draw = (c: TestConfig) => { form.innerHTML = configForm(c); total(); };
+  const ports = await guard(api.ports());
+  const draw = (c: TestConfig) => { form.innerHTML = configForm(c, ports); total(); };
   const total = () => {
     const n = $$("#blocks [name=count]").reduce((a, el) => a + Number((el as HTMLInputElement).value || 0), 0);
     $("#route-total").textContent = t("ui.cfg.total", { n });
     $("#route-total").style.color = n > 2000000 ? "var(--red)" : "";
   };
-  const showValidation = (ok: boolean, err?: string, routes?: number) => {
-    $("#cfg-msg").innerHTML = ok ? `<div class="notice ok">${esc(t("ui.cfg.valid", { n: routes ?? 0 }))}</div>` : `<div class="notice err">${esc(err)}</div>`;
+  const showValidation = (ok: boolean, err?: string, routes?: number, warnings?: Msg[] | null) => {
+    $("#cfg-msg").innerHTML = (ok ? `<div class="notice ok">${esc(t("ui.cfg.valid", { n: routes ?? 0 }))}</div>` : `<div class="notice err">${esc(err)}</div>`) +
+      (warnings ?? []).map((w) => `<div class="notice">${esc(msgText(w))}</div>`).join("");
   };
   draw(cfg);
   beforeRedraw = () => { draft = { cfg: readForm(form, cfg!), profile: ($("#prof") as HTMLSelectElement).value }; };
@@ -393,7 +391,7 @@ async function configView(): Promise<Cleanup> {
   $("#save").onclick = async () => {
     cfg = readForm(form, cfg!);
     const r = await guard(api.saveConfig(cfg));
-    if (r) { showValidation(r.ok, r.error, r.routes); toast(r.ok ? t("ui.cfg.saved") : t("ui.cfg.saved_with_errors"), !r.ok); }
+    if (r) { showValidation(r.ok, r.error, r.routes, r.warnings); toast(r.ok ? t("ui.cfg.saved") : t("ui.cfg.saved_with_errors"), !r.ok); }
   };
   $("#reset").onclick = async () => {
     const d = await guard(api.defaultConfig());
@@ -428,7 +426,7 @@ async function configView(): Promise<Cleanup> {
   };
   if (fromDraft) $("#cfg-msg").innerHTML = "";
   const v = await guard(api.validate(cfg));
-  if (v && !v.ok) showValidation(false, v.error);
+  if (v && (!v.ok || v.warnings?.length)) showValidation(v.ok, v.error, v.routes, v.warnings);
 }
 
 // ---- run -------------------------------------------------------------------------
@@ -528,6 +526,164 @@ async function runView(): Promise<Cleanup> {
   return () => chart.destroy();
 }
 
+// ---- port settings (F-20) -------------------------------------------------------------
+
+const PORT_LABEL: Record<string, string> = { a: "A", b: "B" };
+
+// portsSummary is the read-only table of the port settings shown on the
+// test and route injection settings pages, with a link to change them.
+function portsSummary(st: PortsStatus | undefined, which: string[]): string {
+  if (!st) return `<p class="muted">${esc(t("ui.loading"))}</p>`;
+  const none = `<span class="muted">${esc(t("ui.ports.none"))}</span>`;
+  const rows = st.ports.filter((p) => which.includes(p.port)).map((p) => `<tr><td>${esc(t("ui.ports.port", { port: PORT_LABEL[p.port] }))}</td><td>${esc(p.ifname)}</td>
+    <td>${p.settings.vlan ? esc(String(p.settings.vlan)) : none}</td><td>${p.settings.ipv4 ? esc(p.settings.ipv4) : none}</td><td>${p.settings.ipv6 ? esc(p.settings.ipv6) : none}</td></tr>`).join("");
+  const differs = st.ports.some((p) => which.includes(p.port) && p.diff.length > 0);
+  return `<div class="scroll-x"><table><tr><th>${esc(t("ui.dash.port"))}</th><th>${esc(t("ui.dash.interface"))}</th><th>VLAN</th><th>IPv4</th><th>IPv6</th></tr>${rows}</table></div>
+    ${differs ? `<p class="small" style="color:var(--amber)">${esc(t("ui.ports.summary_differs"))}</p>` : ""}
+    <p class="hint">${th("ui.ports.summary_hint", {}, { link: `<a href="#/ports">${esc(t("ui.nav.ports"))}</a>` })}</p>`;
+}
+
+// portRecordText describes the port addresses of a result: the recorded
+// port settings, or the addresses that older versions kept in the test
+// settings.
+function portRecordText(r: PortRecord | undefined, ipv4?: string, ipv6?: string): string {
+  const addrs = r ? [r.ipv4, r.ipv6] : [ipv4, ipv6];
+  let s = esc(addrs.filter(Boolean).join(" / ") || "—");
+  if (r?.vlan) s += ` <span class="small muted">${esc(t("ui.det.vlan_v", { vlan: String(r.vlan), ifname: r.l3_ifname ?? "" }))}</span>`;
+  if (r?.rx_vlan_offload === "turned_off") s += `<div class="small muted">${esc(t("ui.det.rxvlan_turned_off"))}</div>`;
+  if (r?.rx_vlan_offload === "already_off") s += `<div class="small muted">${esc(t("ui.det.rxvlan_already_off"))}</div>`;
+  return s;
+}
+
+function linkTag(l: Link): string {
+  if (!l.up) return `<span class="tag err">${esc(t("ui.ports.admin_down"))}</span>`;
+  return l.oper === "up" ? '<span class="tag ok">up</span>' : `<span class="tag warn">${esc(l.oper)}</span>`;
+}
+
+// addrList lists the addresses of one family (v6 null: both families).
+// "none" is shown when there is nothing but link-local addresses.
+function addrList(l: Link | null | undefined, v6: boolean | null): string {
+  if (!l) return "—";
+  const xs = l.addrs.filter((a) => v6 === null || a.prefix.includes(":") === v6);
+  const none = `<div class="muted">${esc(t("ui.ports.none"))}</div>`;
+  if (xs.length === 0) return none;
+  const lead = xs.every((a) => a.prefix.toLowerCase().startsWith("fe80:")) ? none : "";
+  return lead + xs.map((a) => {
+    const ll = a.prefix.toLowerCase().startsWith("fe80:");
+    return `<div class="${ll ? "small muted" : "nowrap"}">${esc(a.prefix)}${ll ? ` (${esc(t("ui.ports.link_local"))})` : !a.permanent ? ` <span class="small muted">(${esc(t("ui.ports.dynamic"))})</span>` : ""}</div>`;
+  }).join("");
+}
+
+// settingsChanges lists what the confirmation dialog shows.
+function settingsChanges(old: PortSettings, s: PortSettings): string[] {
+  const v = (x: string | number) => (x ? String(x) : t("ui.ports.none"));
+  const out: string[] = [];
+  if (old.vlan !== s.vlan) out.push(t("ui.ports.change_line", { item: "VLAN", old: v(old.vlan), new: v(s.vlan) }));
+  if (old.ipv4 !== s.ipv4) out.push(t("ui.ports.change_line", { item: "IPv4", old: v(old.ipv4), new: v(s.ipv4) }));
+  if (old.ipv6 !== s.ipv6) out.push(t("ui.ports.change_line", { item: "IPv6", old: v(old.ipv6), new: v(s.ipv6) }));
+  return out;
+}
+
+// The port settings being edited and the last result, kept across a
+// language switch.
+let portsDraft: { forms: Record<string, PortSettings>; notes: Record<string, string> } | null = null;
+
+async function portsView(): Promise<Cleanup> {
+  let st = await guard(api.ports());
+  if (!st) return;
+  const kept = portsDraft;
+  portsDraft = null;
+  const notes: Record<string, string> = kept?.notes ?? {};
+  view.innerHTML = `
+    <div class="page-head"><div><h1>${esc(t("ui.nav.ports"))}</h1><p class="muted">${esc(t("ui.ports.sub"))}</p></div></div>
+    <div id="ports-top"></div>
+    <div class="grid two" id="ports-grid"></div>`;
+  const busy = () => !!status && (status.progress.state !== "idle" || injRunning());
+  const readPort = (port: string): PortSettings => {
+    const box = $(`[data-port="${port}"]`);
+    const v = (n: string) => ((box.querySelector(`[name=${n}]`) as HTMLInputElement).value ?? "").trim();
+    const vlan = v("vlan");
+    return { vlan: vlan === "" ? 0 : Number(vlan), ipv4: v("ipv4"), ipv6: v("ipv6") };
+  };
+  const draw = (forms?: Record<string, PortSettings>) => {
+    const s = st!;
+    $("#ports-top").innerHTML = [
+      !s.supported ? `<div class="notice">${esc(t("ui.ports.unsupported"))}</div>` : "",
+      s.error ? `<div class="notice err">${esc(msgText(s.error))}</div>` : "",
+      ...s.warnings.map((w) => `<div class="notice">${esc(msgText(w))}</div>`),
+      busy() ? `<div class="notice">${esc(t("ui.ports.busy"))}</div>` : "",
+    ].join("");
+    $("#ports-grid").innerHTML = s.ports.map((p) => {
+      const f = forms?.[p.port] ?? p.settings;
+      const ph = p.port === "a" ? { v4: "192.0.2.1/30", v6: "2001:db8:a::1/64" } : { v4: "198.51.100.1/30", v6: "2001:db8:b::1/64" };
+      const phys = p.physical;
+      const l3 = p.settings.vlan ? p.vlan_link : phys;
+      const none = `<span class="muted">${esc(t("ui.ports.none"))}</span>`;
+      return `<section class="panel" data-port="${p.port}">
+        <h2>${esc(t("ui.ports.port_title", { port: PORT_LABEL[p.port], ifname: p.ifname }))}</h2>
+        <p class="small muted">${esc(t(p.port === "a" ? "ui.ports.role_a" : "ui.ports.role_b"))}</p>
+        ${notes[p.port] ?? ""}
+        <form class="fields" novalidate onsubmit="return false">
+          <label class="f">VLAN ID<input name="vlan" type="number" min="1" max="4094" value="${f.vlan || ""}" placeholder="${esc(t("ui.ports.none"))}"><span class="hint">${esc(t("ui.ports.vlan_hint"))}</span></label>
+          <label class="f">${esc(t("ui.ports.ipv4"))}<input name="ipv4" value="${esc(f.ipv4)}" placeholder="${ph.v4}"><span class="hint">${esc(t("ui.ports.addr_hint"))}</span></label>
+          <label class="f">${esc(t("ui.ports.ipv6"))}<input name="ipv6" value="${esc(f.ipv6)}" placeholder="${ph.v6}"><span class="hint">${esc(t("ui.ports.addr_hint"))}</span></label>
+        </form>
+        <div class="actions" style="margin:.6rem 0 1rem"><button class="primary" data-apply="${p.port}" ${busy() ? "disabled" : ""}>${esc(t("ui.ports.apply"))}</button></div>
+        <h3>${esc(t("ui.ports.state"))}</h3>
+        <div class="scroll-x"><table class="kv ports-state">
+          <tr><th></th><th>${esc(t("ui.ports.saved"))}</th><th>${esc(t("ui.ports.actual"))}</th></tr>
+          <tr><th>VLAN</th><td>${p.settings.vlan ? esc(String(p.settings.vlan)) : none}</td>
+            <td>${!s.supported ? "—" : p.settings.vlan ? (p.vlan_link ? `${esc(p.vlan_link.name)} ${linkTag(p.vlan_link)}` : `<span class="tag err">${esc(t("ui.dash.missing"))}</span>`) : none}</td></tr>
+          <tr><th>IPv4</th><td>${p.settings.ipv4 ? esc(p.settings.ipv4) : none}</td><td>${s.supported ? addrList(l3, false) : "—"}</td></tr>
+          <tr><th>IPv6</th><td>${p.settings.ipv6 ? esc(p.settings.ipv6) : none}</td><td>${s.supported ? addrList(l3, true) : "—"}</td></tr>
+          ${p.settings.vlan && phys ? `<tr><th>${esc(t("ui.ports.phys_addrs", { ifname: phys.name }))}</th><td>${none}</td><td>${addrList(phys, null)}</td></tr>` : ""}
+          <tr><th>${esc(t("ui.dash.link"))}</th><td></td><td>${!s.supported ? "—" : phys ? linkTag(phys) : `<span class="tag err">${esc(t("ui.dash.missing"))}</span>`}</td></tr>
+          <tr><th>${esc(t("ui.dash.speed"))}</th><td></td><td>${esc(phys?.speed || "—")}</td></tr>
+          <tr><th>MAC</th><td></td><td class="small">${esc(phys?.mac || "—")}</td></tr>
+          ${p.rx_vlan_offload != null ? `<tr><th>rx-vlan-offload</th><td></td><td>${esc(p.rx_vlan_offload ? "on" : "off")}</td></tr>` : ""}
+        </table></div>
+        ${p.networkd ? `<div class="notice">${esc(t("warn.ports.networkd", { ifname: p.ifname }))}</div>` : ""}
+        ${s.supported && !s.error ? (p.diff.length === 0 ? `<p class="small" style="color:var(--green)">${esc(t("ui.ports.in_sync"))}</p>` :
+          `<div class="notice"><strong>${esc(t("ui.ports.differs"))}</strong><ul>${p.diff.map((d) => `<li>${esc(msgText(d))}</li>`).join("")}</ul></div>`) : ""}
+      </section>`;
+    }).join("");
+  };
+  draw(kept?.forms);
+  beforeRedraw = () => { portsDraft = { forms: { a: readPort("a"), b: readPort("b") }, notes }; };
+  view.addEventListener("click", async (e) => {
+    const btn = (e.target as HTMLElement).closest("[data-apply]") as HTMLButtonElement | null;
+    if (!btn) return;
+    const port = btn.dataset.apply!;
+    const cur = st!.ports.find((p) => p.port === port)!;
+    const next = readPort(port);
+    const lines = settingsChanges(cur.settings, next);
+    const msg = t("ui.ports.confirm", { port: PORT_LABEL[port], ifname: cur.ifname }) + "\n\n" +
+      (lines.length ? lines.join("\n") : t("ui.ports.confirm_same")) + "\n\n" + t("ui.ports.confirm_outage");
+    if (!confirm(msg)) return;
+    const forms = { a: readPort("a"), b: readPort("b") };
+    btn.disabled = true;
+    try {
+      const r = await api.setPort(port, next);
+      st = r.status;
+      notes[port] = !r.status.supported ? `<div class="notice ok">${esc(t("ui.ports.saved_only"))}</div>` : `<div class="notice ok">${esc(t("ui.ports.applied"))}${r.changes.length ? `<ul>${r.changes.map((c) => `<li>${esc(msgText(c))}</li>`).join("")}</ul>` :
+        ` ${esc(t("ui.ports.nothing_changed"))}`}</div>`;
+      delete forms[port as "a" | "b"];
+      toast(t(r.status.supported ? "ui.ports.applied_toast" : "ui.ports.saved_toast", { port: PORT_LABEL[port] }));
+    } catch (err) {
+      notes[port] = `<div class="notice err">${esc((err as Error).message)}</div>`;
+      st = (await api.ports().catch(() => null)) ?? st;
+    }
+    draw(forms);
+  });
+  // enable or disable the apply buttons as tests and injections start and end
+  let wasBusy = busy();
+  listeners.add(() => {
+    if (busy() === wasBusy) return;
+    wasBusy = busy();
+    draw({ a: readPort("a"), b: readPort("b") });
+  });
+}
+
 // ---- route injection --------------------------------------------------------------
 
 const INJ_STATES = ["bgp_wait", "advertising", "advertised", "stopping", "stopped"];
@@ -550,7 +706,7 @@ function plansTable(plans: FamilyPlan[], asPath: string): string {
     <p class="small" style="margin-top:.6rem">${esc(t("ui.inj.as_path_sent"))} <code>${esc(asPath)}</code></p>`;
 }
 
-function injectForm(c: InjectConfig): string {
+function injectForm(c: InjectConfig, ports: PortsStatus | undefined): string {
   const f = (label: string, name: string, val: unknown, attrs = "", hint = "") =>
     `<label class="f">${esc(label)}<input name="${name}" value="${esc(val)}" ${attrs}>${hint ? `<span class="hint">${esc(hint)}</span>` : ""}</label>`;
   const sel = (label: string, name: string, v: string, opts: [string, string][]) =>
@@ -565,10 +721,7 @@ function injectForm(c: InjectConfig): string {
     </div><p class="hint" data-hint="increment">${esc(t("ui.inj.increment_hint", { len: key === "ipv4" ? "/24" : "/48" }))}</p>
     <p class="hint" data-hint="internet">${esc(lenHint)}</p></div>`;
   return `
-  <fieldset><legend>${esc(t("ui.inj.port_a"))}</legend><div class="fields">
-    ${f(t("ui.cfg.ipv4_addr"), "port_a.ipv4", c.port_a.ipv4, 'placeholder="192.0.2.1/30" data-fam-field="ipv4"')}
-    ${f(t("ui.cfg.ipv6_addr"), "port_a.ipv6", c.port_a.ipv6, 'placeholder="2001:db8:a::1/64" data-fam-field="ipv6"')}
-  </div><p class="hint">${esc(t("ui.inj.port_a_hint"))}</p></fieldset>
+  <fieldset><legend>${esc(t("ui.inj.port_a"))}</legend>${portsSummary(ports, ["a"])}<p class="hint">${esc(t("ui.inj.port_a_hint"))}</p></fieldset>
   <fieldset><legend>BGP</legend><div class="fields">
     ${f(t("ui.cfg.local_as"), "bgp.local_as", c.bgp.local_as, 'type="number" min="1"')}
     ${f(t("ui.cfg.peer_as"), "bgp.peer_as", c.bgp.peer_as, 'type="number" min="1"')}
@@ -640,7 +793,7 @@ async function injectView(): Promise<Cleanup> {
     <div class="actions"><button id="inj-save">${esc(t("ui.cfg.save"))}</button><button id="inj-validate">${esc(t("ui.inj.check"))}</button></div>
     <section class="panel" style="margin-top:1rem"><h2>${esc(t("ui.events"))}</h2><pre class="log" id="inj-log"></pre></section>`;
   const form = $("#inj-form") as HTMLFormElement;
-  form.innerHTML = injectForm(cfg);
+  form.innerHTML = injectForm(cfg, await guard(api.ports()));
   let preview: InjectValidation | null = null;
 
   // Show the fields of the chosen families and methods only.
@@ -664,7 +817,8 @@ async function injectView(): Promise<Cleanup> {
   const showCheck = (v: InjectValidation | undefined) => {
     if (!v) return;
     preview = v;
-    $("#inj-check").innerHTML = v.ok ? `<div class="notice ok">${esc(t("ui.inj.valid", { n: v.routes ?? 0 }))}</div>` : `<div class="notice err">${esc(v.error)}</div>`;
+    $("#inj-check").innerHTML = (v.ok ? `<div class="notice ok">${esc(t("ui.inj.valid", { n: v.routes ?? 0 }))}</div>` : `<div class="notice err">${esc(v.error)}</div>`) +
+      (v.warnings ?? []).map((w) => `<div class="notice">${esc(msgText(w))}</div>`).join("");
     render();
   };
   let timer = 0;
@@ -851,8 +1005,8 @@ async function detailView(id: string): Promise<Cleanup> {
       <section class="panel"><h2>${esc(t("ui.det.unreached"))}</h2><div id="d-unreached"><p class="muted">${esc(m.metrics.unreached > 0 ? t("ui.loading") : t("ui.det.all_reached"))}</p></div></section>
     </div>
     <section class="panel"><h2>${esc(t("ui.det.conditions"))}</h2><table class="kv">
-      <tr><th>${esc(t("ui.port_a"))}</th><td>${esc([c.port_a.ipv4, c.port_a.ipv6].filter(Boolean).join(" / "))}</td></tr>
-      <tr><th>${esc(t("ui.det.port_b_gw"))}</th><td>${esc([c.port_b.ipv4, c.port_b.ipv6].filter(Boolean).join(" / "))} → ${esc([c.port_b.gateway4, c.port_b.gateway6].filter(Boolean).join(" / "))}</td></tr>
+      <tr><th>${esc(t("ui.port_a"))}</th><td>${portRecordText(m.ports?.a, c.port_a?.ipv4, c.port_a?.ipv6)}</td></tr>
+      <tr><th>${esc(t("ui.det.port_b_gw"))}</th><td>${portRecordText(m.ports?.b, c.port_b.ipv4, c.port_b.ipv6)} → ${esc([c.port_b.gateway4, c.port_b.gateway6].filter(Boolean).join(" / "))}</td></tr>
       <tr><th>BGP</th><td>${esc(t("ui.det.bgp_v", { local: String(c.bgp.local_as), peer: String(c.bgp.peer_as), peers: [c.bgp.peer4, c.bgp.peer6].filter(Boolean).join(" / "), mode: t(c.bgp.mode === "passive" ? "ui.det.passive" : "ui.det.active"), hold: c.bgp.hold_time }))}</td></tr>
       ${(c.blocks ?? []).map((b, i) => `<tr><th>${esc(t("ui.det.block", { n: i + 1 }))}</th><td>${esc(t("ui.det.block_v", { start: b.start, step: b.step, count: b.count }))}${b.as_path ? `, AS_PATH ${esc(b.as_path)}` : ""}${b.communities ? `, COMMUNITY ${esc(b.communities)}` : ""}${b.med != null ? `, MED ${b.med}` : ""}</td></tr>`).join("")}
       <tr><th>${esc(t("ui.probe"))}</th><td>${esc(t("ui.det.probe_v", { period: c.probe.period_ms, port: String(c.probe.dst_port) }))}</td></tr>

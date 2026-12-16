@@ -41,6 +41,11 @@ type PortInfo struct {
 	Mode   string `json:"mode"`   // e.g. "zerocopy/native", "copy/generic"
 	Queues int    `json:"queues"` // queues in use
 	NICQ   int    `json:"nic_queues"`
+	// VLAN is the 802.1Q VLAN ID that the frames on this port carry: set
+	// with AF_XDP on the physical interface of a port with a VLAN; 0 when
+	// untagged, including AF_PACKET on a VLAN subinterface (the kernel adds
+	// and removes the tag).
+	VLAN int `json:"vlan,omitempty"`
 }
 
 // TxPort is a set of transmit queues on one interface.
@@ -66,13 +71,27 @@ type Options struct {
 	XDPMode string // "auto", "zerocopy", "copy", "generic"
 	Queues  int    // 0: all NIC queues
 	UDPPort uint16 // probe UDP port (receive filter)
+	// VLAN is the VLAN ID of the port (0 = untagged) and VLANIfname its VLAN
+	// subinterface. AF_XDP works on the physical interface (zero-copy is not
+	// available on VLAN subinterfaces) and handles the tag itself; AF_PACKET
+	// uses the VLAN subinterface.
+	VLAN       int
+	VLANIfname string
 }
 
-// OpenTx opens transmit queues on ifname.
+// packetIfname returns the interface AF_PACKET uses.
+func (o Options) packetIfname(ifname string) string {
+	if o.VLAN > 0 && o.VLANIfname != "" {
+		return o.VLANIfname
+	}
+	return ifname
+}
+
+// OpenTx opens transmit queues on ifname (the physical interface).
 func OpenTx(ifname string, o Options) (TxPort, error) {
 	switch o.Driver {
 	case "afpacket":
-		return openPacketTx(ifname, o)
+		return openPacketTx(o.packetIfname(ifname), o)
 	case "afxdp":
 		return openXDPTx(ifname, o)
 	case "", "auto":
@@ -80,7 +99,7 @@ func OpenTx(ifname string, o Options) (TxPort, error) {
 		if err == nil {
 			return p, nil
 		}
-		q, err2 := openPacketTx(ifname, o)
+		q, err2 := openPacketTx(o.packetIfname(ifname), o)
 		if err2 != nil {
 			return nil, fmt.Errorf("AF_XDP: %v / AF_PACKET: %v", err, err2)
 		}
@@ -89,11 +108,12 @@ func OpenTx(ifname string, o Options) (TxPort, error) {
 	return nil, i18n.New("err.probe.unknown_driver", "driver", o.Driver)
 }
 
-// OpenRx opens receive queues on ifname, filtering probes by UDP port.
+// OpenRx opens receive queues on ifname (the physical interface), filtering
+// probes by UDP port (and VLAN ID).
 func OpenRx(ifname string, o Options) (RxPort, error) {
 	switch o.Driver {
 	case "afpacket":
-		return openPacketRx(ifname, o)
+		return openPacketRx(o.packetIfname(ifname), o)
 	case "afxdp":
 		return openXDPRx(ifname, o)
 	case "", "auto":
@@ -101,7 +121,7 @@ func OpenRx(ifname string, o Options) (RxPort, error) {
 		if err == nil {
 			return p, nil
 		}
-		q, err2 := openPacketRx(ifname, o)
+		q, err2 := openPacketRx(o.packetIfname(ifname), o)
 		if err2 != nil {
 			return nil, fmt.Errorf("AF_XDP: %v / AF_PACKET: %v", err, err2)
 		}

@@ -104,6 +104,30 @@ func (a *Actor) Label() string {
 	return "(" + a.Via + ")"
 }
 
+// PortRecord is the port settings of one port used by a test.
+type PortRecord struct {
+	Ifname   string `json:"ifname"`
+	VLAN     int    `json:"vlan,omitempty"`
+	L3Ifname string `json:"l3_ifname,omitempty"` // VLAN subinterface
+	IPv4     string `json:"ipv4,omitempty"`
+	IPv6     string `json:"ipv6,omitempty"`
+	// RxVLANOffload tells what the test did to rx-vlan-offload of the port
+	// (port A with a VLAN): RxVLANTurnedOff or RxVLANAlreadyOff.
+	RxVLANOffload string `json:"rx_vlan_offload,omitempty"`
+}
+
+// What the test did to rx-vlan-offload.
+const (
+	RxVLANTurnedOff  = "turned_off"
+	RxVLANAlreadyOff = "already_off"
+)
+
+// PortsRecord is the port settings used by a test.
+type PortsRecord struct {
+	A PortRecord `json:"a"`
+	B PortRecord `json:"b"`
+}
+
 // Meta is the content of meta.json.
 type Meta struct {
 	ID           string            `json:"id"`
@@ -118,6 +142,7 @@ type Meta struct {
 	Config       config.TestConfig `json:"config"`
 	PortA        probe.PortInfo    `json:"port_a"`
 	PortB        probe.PortInfo    `json:"port_b"`
+	Ports        *PortsRecord      `json:"ports,omitempty"` // port settings in use (F-20); absent in older results
 	Metrics      Metrics           `json:"metrics"`
 	MetricsV4    *Metrics          `json:"metrics_v4,omitempty"`
 	MetricsV6    *Metrics          `json:"metrics_v6,omitempty"`

@@ -20,8 +20,11 @@ func inject(args []string) error {
 	file := fs.String("f", "", tr("cli.flag.inject"))
 	fs.String("lang", "en", tr("cli.flag.lang"))
 	fs.Parse(args)
-	_, st, eng, err := load(*cfgPath)
+	sys, st, eng, err := load(*cfgPath)
 	if err != nil {
+		return err
+	}
+	if _, err := startPorts(sys, st, eng, stdoutPrint); err != nil {
 		return err
 	}
 	c := st.LoadInject()
@@ -34,7 +37,11 @@ func inject(args []string) error {
 			return err
 		}
 	}
-	plan, err := engine.PlanInject(*c)
+	addrs, err := eng.PortAddrs()
+	if err != nil {
+		return err
+	}
+	plan, err := engine.PlanInject(*c, addrs)
 	if err != nil {
 		return err
 	}

@@ -146,13 +146,16 @@ func TestAuthMiddleware(t *testing.T) {
 	}
 	e.svc.AddUser(auth.NewAccount{Name: "admin", DisplayName: "Admin", Role: auth.RoleAdmin, Password: testPW})
 	e.svc.AddUser(auth.NewAccount{Name: "alice", DisplayName: "Alice", Role: auth.RoleUser, Password: testPW})
-	for _, p := range []string{"/api/status", "/api/tests", "/api/config", "/api/inject/status", "/api/auth/me", "/api/users", "/api/audit", "/api/ws"} {
+	for _, p := range []string{"/api/status", "/api/tests", "/api/config", "/api/inject/status", "/api/auth/me", "/api/users", "/api/audit", "/api/ws", "/api/ports"} {
 		if c, ae, _ := e.do(req{method: "GET", path: p}, nil); c != 401 || ae.ErrorID != "err.auth.required" {
 			t.Errorf("GET %s without login: %d %+v", p, c, ae)
 		}
 	}
 	if c, _, _ := e.do(req{method: "POST", path: "/api/tests", body: "{}", origin: "self"}, nil); c != 401 {
 		t.Fatalf("start without login %d", c)
+	}
+	if c, _, _ := e.do(req{method: "PUT", path: "/api/ports/a", body: "{}", origin: "self"}, nil); c != 401 {
+		t.Fatalf("port settings without login %d", c)
 	}
 	// Login needs this site's Origin.
 	body := `{"user":"alice","password":"` + testPW + `"}`

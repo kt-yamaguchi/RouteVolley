@@ -28,6 +28,7 @@ type RxCounters struct {
 type Arrivals struct {
 	tbl                *routegen.Table
 	dport              uint16
+	vlan               int // VLAN ID of the received frames, 0 = untagged
 	testID             atomic.Uint32
 	phase              atomic.Int32
 	First              []int64  // monotonic ns, 0 = not reached
@@ -37,10 +38,12 @@ type Arrivals struct {
 	reached4, reached6 atomic.Int64
 }
 
-// NewArrivals allocates the arrival arrays for a route table.
-func NewArrivals(t *routegen.Table, dport uint16) *Arrivals {
+// NewArrivals allocates the arrival arrays for a route table. vlan is the
+// VLAN ID the received probe frames carry (0 = untagged; frames read from a
+// VLAN subinterface with AF_PACKET are untagged).
+func NewArrivals(t *routegen.Table, dport uint16, vlan int) *Arrivals {
 	n := t.Len()
-	return &Arrivals{tbl: t, dport: dport, First: make([]int64, n), Last: make([]int64, n), Count: make([]uint32, n)}
+	return &Arrivals{tbl: t, dport: dport, vlan: vlan, First: make([]int64, n), Last: make([]int64, n), Count: make([]uint32, n)}
 }
 
 // Arm resets the arrays and starts accepting probes of testID in phase.
@@ -72,7 +75,7 @@ func (a *Arrivals) Len() int { return len(a.First) }
 // several receive queues and does not allocate.
 func (a *Arrivals) Handle(frame []byte, now int64, c *RxCounters) {
 	var p Parsed
-	if err := ParseFrame(frame, a.dport, &p); err != nil {
+	if err := ParseFrame(frame, a.dport, a.vlan, &p); err != nil {
 		if err == ErrNotProbe {
 			atomic.AddUint64(&c.NotProbe, 1)
 		} else {

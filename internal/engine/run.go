@@ -17,6 +17,7 @@ import (
 	"github.com/kt-yamaguchi/routevolley/internal/clock"
 	"github.com/kt-yamaguchi/routevolley/internal/config"
 	"github.com/kt-yamaguchi/routevolley/internal/i18n"
+	"github.com/kt-yamaguchi/routevolley/internal/netcfg"
 	"github.com/kt-yamaguchi/routevolley/internal/probe"
 	"github.com/kt-yamaguchi/routevolley/internal/routegen"
 	"github.com/kt-yamaguchi/routevolley/internal/store"
@@ -46,6 +47,9 @@ type runState struct {
 	snd    *probe.Sender
 	sess   []*sess
 	t0     int64
+	// port settings in use, held (lease) until the test ends
+	lease  *netcfg.Lease
+	pa, pb *netcfg.Port
 }
 
 // endErr carries an end reason with its detail.
@@ -97,6 +101,7 @@ func (e *Engine) run(ctx context.Context, id string, cfg config.TestConfig, by *
 		})
 	}
 	r.finish(ctx)
+	r.lease.Release()
 	r.meta.EndedAt = time.Now()
 	if r.meta.EndReason == store.EndAborted {
 		e.mu.Lock()
@@ -121,9 +126,22 @@ func (r *runState) execute(ctx context.Context) error {
 	e := r.e
 	// ---- preparing ---------------------------------------------------
 	e.setState(Preparing, "msg.preparing")
-	var err error
-	if r.res, err = r.cfg.Resolve(); err != nil {
+	// apply the port settings again (only what differs) and keep them
+	// unchanged until the test ends
+	lease, pa, pb, changes, err := e.ports.Acquire()
+	for _, c := range changes {
+		e.event("ev.ports_applied", "change", c)
+	}
+	if err != nil {
 		return failErr(store.EndError, err)
+	}
+	r.lease, r.pa, r.pb = lease, pa, pb
+	r.meta.Ports = &store.PortsRecord{A: portRecord(pa), B: portRecord(pb)}
+	if r.res, err = r.cfg.Resolve(portAddrs(pa, pb)); err != nil {
+		return failErr(store.EndError, err)
+	}
+	for _, w := range r.res.Warnings {
+		r.warnMsg(w)
 	}
 	if r.tbl, err = routegen.Generate(r.res.Specs); err != nil {
 		return failErr(store.EndError, err)
@@ -135,12 +153,17 @@ func (r *runState) execute(ctx context.Context) error {
 		return failErr(store.EndError, err)
 	}
 	sys := e.sys
-	if r.rxPort, err = probe.OpenRx(sys.Ports.A.Ifname, probe.Options{Driver: sys.Ports.A.Driver, XDPMode: sys.Ports.A.XDPMode, Queues: sys.Ports.A.Queues, UDPPort: r.cfg.Probe.DstPort}); err != nil {
+	if err := r.rxVLANOffload(); err != nil {
+		return failErr(store.EndError, err)
+	}
+	if r.rxPort, err = probe.OpenRx(sys.Ports.A.Ifname, probe.Options{Driver: sys.Ports.A.Driver, XDPMode: sys.Ports.A.XDPMode, Queues: sys.Ports.A.Queues, UDPPort: r.cfg.Probe.DstPort,
+		VLAN: pa.VLAN, VLANIfname: pa.L3Ifname()}); err != nil {
 		return fail(store.EndError, "err.engine.rx_open", "ifname", sys.Ports.A.Ifname, "err", err)
 	}
 	r.meta.PortA = r.rxPort.Info()
 	e.event("ev.port_a", "info", fmt.Sprintf("%+v", r.meta.PortA))
-	if r.txPort, err = probe.OpenTx(sys.Ports.B.Ifname, probe.Options{Driver: sys.Ports.B.Driver, XDPMode: sys.Ports.B.XDPMode, Queues: sys.TxWorkers()}); err != nil {
+	if r.txPort, err = probe.OpenTx(sys.Ports.B.Ifname, probe.Options{Driver: sys.Ports.B.Driver, XDPMode: sys.Ports.B.XDPMode, Queues: sys.TxWorkers(),
+		VLAN: pb.VLAN, VLANIfname: pb.L3Ifname()}); err != nil {
 		return fail(store.EndError, "err.engine.tx_open", "ifname", sys.Ports.B.Ifname, "err", err)
 	}
 	r.meta.PortB = r.txPort.Info()
@@ -152,7 +175,7 @@ func (r *runState) execute(ctx context.Context) error {
 	if err != nil {
 		return failErr(store.EndError, err)
 	}
-	r.arr = probe.NewArrivals(r.tbl, r.cfg.Probe.DstPort)
+	r.arr = probe.NewArrivals(r.tbl, r.cfg.Probe.DstPort, r.rxPort.Info().VLAN)
 	r.rcv = probe.StartReceiver(r.rxPort, r.arr, sys.CPU.RxCores)
 	groups, err := bgp.GroupsFromTable(r.tbl, r.cfg.BGP.LocalAS, addrOf(r.res.A4), addrOf(r.res.A6))
 	if err != nil {
@@ -197,41 +220,51 @@ func addrOf(p netip.Prefix) netip.Addr {
 	return netip.Addr{}
 }
 
-func (r *runState) warn(id string, kv ...any) {
-	m := i18n.M(id, kv...)
+func (r *runState) warn(id string, kv ...any) { r.warnMsg(i18n.M(id, kv...)) }
+
+func (r *runState) warnMsg(m i18n.Message) {
 	r.meta.Warnings = append(r.meta.Warnings, m.String())
 	r.meta.WarningsMsg = append(r.meta.WarningsMsg, m)
 	r.e.event("ev.warning", "message", m)
 }
 
-// checkHost verifies interface addresses and applies kernel settings
-// (design ch.9: IP forwarding off on port A, relaxed rp_filter).
-func (r *runState) checkHost() error {
-	a, b := r.e.sys.Ports.A.Ifname, r.e.sys.Ports.B.Ifname
-	if a == b {
-		return i18n.New("err.engine.same_port")
+// portRecord describes the port settings used by a test (meta.json).
+func portRecord(p *netcfg.Port) store.PortRecord {
+	s := p.Settings()
+	pr := store.PortRecord{Ifname: p.Ifname, VLAN: s.VLAN, IPv4: s.IPv4, IPv6: s.IPv6}
+	if p.VLAN > 0 {
+		pr.L3Ifname = p.L3Ifname()
 	}
-	check := func(ifname string, p netip.Prefix, port string) error {
-		if !p.IsValid() {
-			return nil
-		}
-		if !probe.InterfaceHasAddr(ifname, p.Addr()) {
-			return i18n.New("err.engine.no_addr", "port", port, "ifname", ifname, "addr", p.Addr(), "prefix", p)
-		}
+	return pr
+}
+
+// rxVLANOffload turns rx-vlan-offload off on port A when it uses a VLAN with
+// AF_XDP: the NIC would strip the tag before XDP sees it. It is left off
+// after the test (the kernel removes tags in software for BGP, ARP and ND).
+func (r *runState) rxVLANOffload() error {
+	if r.pa.VLAN == 0 || r.e.sys.Ports.A.Driver == "afpacket" {
 		return nil
 	}
-	for _, c := range []struct {
-		ifn  string
-		p    netip.Prefix
-		port string
-	}{{a, r.res.A4, "A"}, {a, r.res.A6, "A"}, {b, r.res.B4, "B"}, {b, r.res.B6, "B"}} {
-		if _, err := net.InterfaceByName(c.ifn); err != nil {
-			return i18n.New("err.engine.no_port_if", "port", c.port, "ifname", c.ifn)
-		}
-		if err := check(c.ifn, c.p, c.port); err != nil {
-			return err
-		}
+	ifname := r.pa.Ifname
+	changed, err := netcfg.DisableRxVLANOffload(ifname)
+	if err != nil {
+		return i18n.New("err.engine.rxvlan", "ifname", ifname, "err", err)
 	}
+	if changed {
+		r.meta.Ports.A.RxVLANOffload = store.RxVLANTurnedOff
+		r.e.event("ev.rxvlan_off", "ifname", ifname)
+	} else {
+		r.meta.Ports.A.RxVLANOffload = store.RxVLANAlreadyOff
+		r.e.event("ev.rxvlan_already_off", "ifname", ifname)
+	}
+	return nil
+}
+
+// checkHost applies kernel settings (design ch.9: IP forwarding off on port
+// A, relaxed rp_filter), also on the VLAN subinterfaces. The interfaces and
+// their addresses were checked and applied by the port settings.
+func (r *runState) checkHost() error {
+	a, b := r.pa.L3Ifname(), r.pb.L3Ifname()
 	set := func(path, val string) {
 		old, err := os.ReadFile(path)
 		if err != nil {
@@ -245,9 +278,20 @@ func (r *runState) checkHost() error {
 			}
 		}
 	}
-	set(filepath.Join("/proc/sys/net/ipv4/conf", a, "forwarding"), "0")
-	set(filepath.Join("/proc/sys/net/ipv6/conf", a, "forwarding"), "0")
-	for _, ifn := range []string{a, b} {
+	portA := []string{a}
+	ifs := []string{a, b}
+	if r.pa.VLAN > 0 {
+		portA = append(portA, r.pa.Ifname)
+		ifs = append(ifs, r.pa.Ifname)
+	}
+	if r.pb.VLAN > 0 {
+		ifs = append(ifs, r.pb.Ifname)
+	}
+	for _, ifn := range portA {
+		set(filepath.Join("/proc/sys/net/ipv4/conf", ifn, "forwarding"), "0")
+		set(filepath.Join("/proc/sys/net/ipv6/conf", ifn, "forwarding"), "0")
+	}
+	for _, ifn := range ifs {
 		set(filepath.Join("/proc/sys/net/ipv4/conf", ifn, "rp_filter"), "0")
 	}
 	if v, err := os.ReadFile("/proc/sys/net/ipv4/conf/all/rp_filter"); err == nil && len(v) > 0 && v[0] == '1' {
@@ -265,13 +309,15 @@ func (r *runState) templates() (*templates, error) {
 	}
 	t := &templates{}
 	mk := func(src netip.Prefix, gw netip.Addr) (m, p *probe.Template, err error) {
-		mac, err := probe.ResolveNeighbor(ifi.Name, src.Addr(), gw, 5*time.Second)
+		// the neighbour table of the interface that has the address (the
+		// VLAN subinterface); the source MAC is the physical interface's
+		mac, err := probe.ResolveNeighbor(r.pb.L3Ifname(), src.Addr(), gw, 5*time.Second)
 		if err != nil {
 			return nil, nil, err
 		}
 		r.e.event("ev.gateway_mac", "gw", gw, "mac", mac)
 		c := probe.TemplateConfig{SrcMAC: ifi.HardwareAddr, DstMAC: mac, Src: src.Addr(),
-			SrcPort: r.cfg.Probe.SrcPort, DstPort: r.cfg.Probe.DstPort, TestID: r.meta.TestID}
+			SrcPort: r.cfg.Probe.SrcPort, DstPort: r.cfg.Probe.DstPort, TestID: r.meta.TestID, VLAN: r.txPort.Info().VLAN}
 		if m, err = probe.NewTemplate(c); err != nil {
 			return
 		}

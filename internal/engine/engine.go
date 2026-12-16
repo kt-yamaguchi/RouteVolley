@@ -16,6 +16,7 @@ import (
 	"github.com/kt-yamaguchi/routevolley/internal/clock"
 	"github.com/kt-yamaguchi/routevolley/internal/config"
 	"github.com/kt-yamaguchi/routevolley/internal/i18n"
+	"github.com/kt-yamaguchi/routevolley/internal/netcfg"
 	"github.com/kt-yamaguchi/routevolley/internal/store"
 )
 
@@ -140,11 +141,22 @@ func msgPtr(m i18n.Message) *i18n.Message {
 	return &m
 }
 
+// PortProvider gives the settings of ports A and B (netcfg.Manager). Tests
+// replace it.
+type PortProvider interface {
+	// Ports returns the stored settings.
+	Ports() (a, b *netcfg.Port, f *netcfg.File, err error)
+	// Acquire applies the settings again and holds the ports until the
+	// lease is released.
+	Acquire() (lease *netcfg.Lease, a, b *netcfg.Port, changes []i18n.Message, err error)
+}
+
 // Engine runs at most one test at a time.
 type Engine struct {
 	sys     *config.System
 	st      *store.Store
 	version string
+	ports   PortProvider
 
 	mu       sync.Mutex
 	prog     Progress
@@ -170,7 +182,46 @@ type Engine struct {
 // New creates an engine.
 func New(sys *config.System, st *store.Store, version string) *Engine {
 	return &Engine{sys: sys, st: st, version: version, prog: Progress{State: Idle}, inj: InjectStatus{State: InjStopped},
-		subs: map[chan Message]struct{}{}}
+		subs:  map[chan Message]struct{}{},
+		ports: netcfg.NewManager(st.Dir(), sys.Ports.A.Ifname, sys.Ports.B.Ifname, sys.Web.Listen)}
+}
+
+// SetPorts replaces the port settings provider (the netcfg.Manager that
+// serve, run and inject start with; tests use their own).
+func (e *Engine) SetPorts(p PortProvider) { e.ports = p }
+
+// PortAddrs returns the addresses of ports A and B from the port settings.
+func (e *Engine) PortAddrs() (config.PortAddrs, error) {
+	a, b, _, err := e.ports.Ports()
+	if err != nil {
+		return config.PortAddrs{}, err
+	}
+	return portAddrs(a, b), nil
+}
+
+func portAddrs(a, b *netcfg.Port) config.PortAddrs {
+	return config.PortAddrs{A4: a.V4, A6: a.V6, B4: b.V4, B6: b.V6}
+}
+
+// idleErr returns why a test cannot start now, or nil.
+func (e *Engine) idleErr() error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.prog.State != Idle || e.runDone != nil {
+		return ErrBusy
+	}
+	if e.injRun != nil {
+		return ErrInjectRunning
+	}
+	return nil
+}
+
+// Busy reports whether a test or route injection is running (the port
+// settings cannot be changed then).
+func (e *Engine) Busy() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.prog.State != Idle || e.runDone != nil || e.injRun != nil
 }
 
 // System returns the system configuration.
@@ -301,7 +352,15 @@ var ErrBusy = i18n.New("err.engine.busy")
 // It returns the test ID. by (may be nil) is recorded as who started it.
 func (e *Engine) Start(cfg config.TestConfig, by *store.Actor) (string, error) {
 	cfg.Defaults()
-	if _, err := cfg.Resolve(); err != nil {
+	cfg.DropLegacy()
+	if err := e.idleErr(); err != nil {
+		return "", err
+	}
+	addrs, err := e.PortAddrs()
+	if err != nil {
+		return "", err
+	}
+	if _, err := cfg.Resolve(addrs); err != nil {
 		return "", err
 	}
 	e.mu.Lock()

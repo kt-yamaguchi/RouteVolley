@@ -1,7 +1,9 @@
 package config
 
 import (
+	"encoding/json"
 	"errors"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -72,9 +74,64 @@ func TestYAMLErrors(t *testing.T) {
 	}
 }
 
+// testPorts are the port addresses of the address plan example (design ch.3).
+var testPorts = PortAddrs{
+	A4: netip.MustParsePrefix("192.0.2.1/30"), A6: netip.MustParsePrefix("2001:db8:a::1/64"),
+	B4: netip.MustParsePrefix("198.51.100.1/30"), B6: netip.MustParsePrefix("2001:db8:b::1/64"),
+}
+
+func TestResolvePorts(t *testing.T) {
+	c := DefaultTest()
+	// a family without a port address cannot run
+	p := testPorts
+	p.B6 = netip.Prefix{}
+	_, err := c.Resolve(p)
+	var e *i18n.Error
+	if !errors.As(err, &e) || e.Msg.ID != "err.config.need_port" || e.Msg.Args["port"] != "B" || e.Msg.Args["family"] != "IPv6" {
+		t.Errorf("no port B IPv6: %v", err)
+	}
+	// IPv4 only blocks do not need IPv6 addresses
+	c.Blocks = c.Blocks[:1]
+	if _, err := c.Resolve(PortAddrs{A4: testPorts.A4, B4: testPorts.B4}); err != nil {
+		t.Errorf("IPv4 only: %v", err)
+	}
+	// the gateway must be on port B's subnet
+	c = DefaultTest()
+	c.PortB.Gateway4 = "198.51.100.9"
+	if _, err := c.Resolve(testPorts); i18n.ID(err) != "err.config.gw_subnet" {
+		t.Errorf("gateway outside: %v", err)
+	}
+	// a BGP peer outside port A's subnet is a warning
+	c = DefaultTest()
+	c.BGP.Peer6 = "2001:db8:ff::2"
+	r, err := c.Resolve(testPorts)
+	if err != nil || len(r.Warnings) != 1 || r.Warnings[0].ID != "warn.config.peer_subnet" {
+		t.Errorf("peer outside: %v %v", err, r)
+	}
+}
+
+// Port addresses of older versions are accepted and dropped.
+func TestParseTestLegacy(t *testing.T) {
+	c, err := ParseTest([]byte(`{"port_a":{"ipv4":"192.0.2.1/30","ipv6":""},"port_b":{"ipv4":"198.51.100.1/30","ipv6":"2001:db8:b::1/64","gateway4":"198.51.100.2"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.PortA != (LegacyAddrs{}) || c.PortB.LegacyIPv4 != "" || c.PortB.LegacyIPv6 != "" || c.PortB.Gateway4 != "198.51.100.2" {
+		t.Fatalf("%+v", c)
+	}
+	b, _ := json.Marshal(c)
+	if strings.Contains(string(b), "port_a") || strings.Contains(string(b), `"ipv4"`) {
+		t.Errorf("legacy keys written: %s", b)
+	}
+	i, err := ParseInject([]byte(`{"port_a":{"ipv4":"192.0.2.1/30","ipv6":"2001:db8:a::1/64"}}`))
+	if err != nil || i.PortA != (LegacyAddrs{}) {
+		t.Fatalf("%+v %v", i, err)
+	}
+}
+
 func TestResolveDefault(t *testing.T) {
 	c := DefaultTest()
-	r, err := c.Resolve()
+	r, err := c.Resolve(testPorts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,19 +139,19 @@ func TestResolveDefault(t *testing.T) {
 		t.Fatalf("%+v", r)
 	}
 	c.BGP.PeerAS = c.BGP.LocalAS
-	if _, err := c.Resolve(); i18n.ID(err) != "err.config.ebgp_only" {
+	if _, err := c.Resolve(testPorts); i18n.ID(err) != "err.config.ebgp_only" {
 		t.Errorf("iBGP must be rejected: %v", err)
 	}
 	c = DefaultTest()
 	c.PortB.Gateway6 = ""
-	_, err = c.Resolve()
+	_, err = c.Resolve(testPorts)
 	var e *i18n.Error
 	if !errors.As(err, &e) || e.Msg.ID != "err.config.need" || e.Msg.Args["what"].(i18n.Message).ID != "field.port_b_gateway6_dut" {
 		t.Errorf("err=%v", err)
 	}
 	c = DefaultTest()
 	c.Blocks[1].ASPath = "65001 x"
-	_, err = c.Resolve()
+	_, err = c.Resolve(testPorts)
 	if !errors.As(err, &e) || e.Msg.ID != "err.config.block" || e.Msg.Args["n"] != 2 || i18n.ID(errors.Unwrap(err)) != "err.config.as_path" {
 		t.Errorf("err=%v", err)
 	}
@@ -102,7 +159,7 @@ func TestResolveDefault(t *testing.T) {
 	c.Blocks[0].Communities = "65001:100, 65001:200"
 	c.Blocks[0].ASPath = "65001 65010"
 	c.Blocks[0].Origin = "incomplete"
-	r, err = c.Resolve()
+	r, err = c.Resolve(testPorts)
 	if err != nil || len(r.Specs[0].Attrs.Communities) != 2 || len(r.Specs[0].Attrs.ASPath) != 2 || r.Specs[0].Attrs.Origin != 2 {
 		t.Errorf("attrs %v %+v", err, r.Specs[0].Attrs)
 	}

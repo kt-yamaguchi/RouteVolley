@@ -89,6 +89,8 @@ td.num, th.num { text-align: right; }
 .scroll-x { overflow-x: auto; }
 tr.sel td { background: var(--blue-soft); }
 .kv th { width: 38%; background: none; font-weight: 500; overflow-wrap: anywhere; }
+.ports-state th { width: auto; }
+.ports-state tr > th:first-child { white-space: nowrap; }
 
 /* forms */
 fieldset { border: 1px solid var(--line); border-radius: var(--radius-m); padding: .9rem 1rem 1rem; margin: 0 0 1rem; background: var(--surface); min-width: 0; }

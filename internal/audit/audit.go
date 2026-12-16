@@ -41,6 +41,7 @@ const (
 	OpProfileSave    = "ui.audit.op.profile_save"
 	OpProfileDelete  = "ui.audit.op.profile_delete"
 	OpResultDelete   = "ui.audit.op.result_delete"
+	OpPortSet        = "ui.audit.op.port_set"
 )
 
 // Record is one entry of the operation log.
