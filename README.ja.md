@@ -623,6 +623,20 @@ deploy/             設定例、systemdユニット
 - ベンチマーク: VLAN タグ付きのプローブの組み立てと受信処理はメモリを確保せず、タグなしと同じ速さ
 - `routevolley port show` / `port set`（macOS なので保存のみ）。Chrome で英語・日本語それぞれ: 「ポート設定」画面（確認、保存、重なりのエラー）、「試験設定」「経路印加」のポートの要約、ポート設定の記録がある結果と無い結果の詳細
 
+ポート設定を Linux で確認したこと（2026-12-17）: 2台目の検証機（Ubuntu 22.04.5、カーネル 5.15。設計書の Ubuntu 24.04 ではない）で、fakedut と veth だけを使った。
+物理ポートは DUT につながっていないので使っていない。状態の読み取り（`port show`: netlink、ethtool での rx-vlan-offload、systemd-networkd の判定）は動く。
+
+- `go vet ./...`、`go test ./...`。root で `XDPFilter` と `XDPFilterVLAN`（ポートの VLAN ID のプローブだけが AF_XDP に渡る）、lo での AF_XDP（`Loopback`）
+- 最初の起動: アドレスが無ければ空の `ports.json`（0600）を作り、試験は「ポートAに IPv4 アドレスがありません」で止まる。`ip addr add` で付けたアドレス（と余分な IPv4 アドレス）があれば `ports.json` に引き継ぎ、余分なアドレスを警告に出し、試験の開始時に外す
+- タグなしで IPv4 2万＋IPv6 2万経路: AF_XDP（copy/native）で全到達、受信の取りこぼしなし。結果にポート設定が記録される
+- `port set`: アドレスの変更。ポートBとの重なり、管理用ネットワークとの重なり、VLAN 5000 を拒否（日本語表示も）。どれも操作ログに残る
+- `fakedut -vlan 100` と両ポートの VLAN 100: `rvA.100` / `rvB.100` を作って記録する。AF_XDP（rvA の rx-vlan-offload を止めて記録し、次の試験では「既にオフ」）と `afpacket` ドライバ（VLAN サブインターフェース経由）の両方で全到達。VLAN を外すとサブインターフェースが消える
+- 試験（CLI と Web画面から開始）・経路印加の実行中は `routevolley port set` が拒否され、「適用」ボタンが押せない
+- RouteVolley が作っていない VLAN サブインターフェースがあると `run` も `serve` も起動せず、そのサブインターフェースには触らない
+- fakedut が veth を作り直した後（アドレスなし）でも、`run` が起動時に設定を反映し直して全到達する
+- CLI の経路印加はポートAのアドレスを使う（IPv4 1,000＋IPv6 1,000経路を広報して取り消し）
+- SSH トンネル越しの Web画面を英語・日本語で: VLAN サブインターフェースと rx-vlan-offload を含む実際の状態、画面からの VLAN の削除、VLAN と rx-vlan-offload が出る結果詳細
+
 ## 実機で確認してほしい項目
 
 ### フェーズ1（AF_XDP性能）
@@ -670,10 +684,10 @@ deploy/             設定例、systemdユニット
 
 ### ポート設定（F-20）
 
-- [ ] `sudo go test ./internal/probe -run XDPFilter -v` が `XDPFilterVLAN` も含めて通る（ポートの VLAN ID のプローブだけが AF_XDP に渡る）
-- [ ] 検証機で fakedut 相手に: 最初の起動で今のアドレスから `ports.json` ができる。`port set` と「ポート設定」画面でアドレスが変わる（`ip addr` で確認）。試験が最後まで動く
-- [ ] `fakedut -vlan 100` と両ポートの VLAN 100 で、AF_XDP（rx-vlan-offload を止めたことがイベントログに出る）と `afpacket` ドライバの両方で試験が最後まで動く。VLAN を外すとサブインターフェースが消える
-- [ ] 試験・経路印加の実行中は「適用」ボタンが押せず、`PUT /api/ports/a` と `routevolley port set` が拒否される
+- [x] `sudo go test ./internal/probe -run XDPFilter -v` が `XDPFilterVLAN` も含めて通る（ポートの VLAN ID のプローブだけが AF_XDP に渡る）（カーネル 5.15。6.8 ではまだ）
+- [x] 検証機で fakedut 相手に: 最初の起動で今のアドレスから `ports.json` ができる。`port set` と「ポート設定」画面でアドレスが変わる（`ip addr` で確認）。試験が最後まで動く
+- [x] `fakedut -vlan 100` と両ポートの VLAN 100 で、AF_XDP（rx-vlan-offload を止めたことがイベントログに出る）と `afpacket` ドライバの両方で試験が最後まで動く。VLAN を外すとサブインターフェースが消える
+- [x] 試験・経路印加の実行中は「適用」ボタンが押せず、`PUT /api/ports/a` と `routevolley port set` が拒否される（API は単体テストで）
 - [ ] デフォルトルートのあるポートで起動するとエラーで止まり、ポートは変わらない（veth で確認する。管理用インターフェースでは試さない）
 - [ ] 再起動の後、`serve` の起動時に設定が反映される。netplan の管理下に残っているポートには警告が出る
 - [ ] 実機のNICとDUTで: AF_XDP ゼロコピー（ixgbe）での VLAN のプローブ、ポートAの rx-vlan-offload の停止、DUT 側の VLAN サブインターフェース

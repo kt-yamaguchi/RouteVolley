@@ -33,8 +33,9 @@ grep -qx CLAUDE.local.md .git/info/exclude || echo CLAUDE.local.md >> .git/info/
 ## 現状（2026-12-12 時点）
 
 - ポート設定（F-20）を `feature/port-settings`（`feature/auth` から分岐）に実装（2026-12-12、未 push。PR はユーザーの確認後。PR の base を feature/auth にするか main にするかも確認する）。
-  macOS で `go vet`（Linux 向けも）/ `go test` / `make web`、CLI と Chrome（英語・日本語）での画面を確認した。**検証機での確認は未実施**（Linux での netlink・ethtool・XDP の VLAN、fakedut -vlan。
-  2026-12-12 の Mac mini には `~/.ssh/config` が無く bgptester に接続できなかった）。README のチェックリスト「Port settings (F-20)」。
+  macOS で `go vet`（Linux 向けも）/ `go test` / `make web`、CLI と Chrome（英語・日本語）での画面を確認した。
+  2026-12-17 に2台目の検証機（Ubuntu 22.04.5、カーネル 5.15。接続名などは CLAUDE.local.md）で fakedut と veth だけを使って確認した（README「開発環境で確認したこと」）。
+  bgptester（Ubuntu 24.04、カーネル 6.8）と実ポートでの VLAN は未確認。デフォルトルートのあるポートでの起動拒否と、再起動後の反映も未確認。
   ユーザーと決めたこと: rx-vlan-offload は試験の後も止めたまま。serve 起動時に ports.json を反映できなければ警告して起動を続ける（安全確認に当たれば止める）。
   CLI の run・inject も起動時に反映する。最初の起動では恒久のアドレスを優先し、それでも複数あれば最初の1つを採って警告する。
   自分で決めたこと（README の差分表）: Linux 以外では保存のみ。ports.lock でプロセスをまたいで排他（試験・印加中は共有、変更は排他）。RA で学習したデフォルトルートは警告だけ
@@ -78,7 +79,7 @@ grep -qx CLAUDE.local.md .git/info/exclude || echo CLAUDE.local.md >> .git/info/
 3. 拡張機能 F-13〜F-17（優先度はユーザーが決める）
 4. ログイン認証（F-19）: 検証機で fakedut 相手に英語・日本語で確認（CLI で管理者作成 → ログイン → 期限付きアカウントの失効 → 別の利用者が開始した試験を警告を見て中止 →
    結果に開始者・中止者 → 操作ログ）。確認後に PR（ユーザーの確認を取ってから）。検証機の実際の待ち受けアドレス・証明書の置き場所を CLAUDE.local.md に書く
-5. ポート設定（F-20）: 検証機で fakedut 相手に確認（README のチェックリスト）。実ポートと同じアドレスを fakedut の veth に付けると重なりで拒否されるので、
+5. ポート設定（F-20）: bgptester（Ubuntu 24.04）でも fakedut 相手に確認（README のチェックリスト。2台目の検証機では確認済み）。実ポートと同じアドレスを fakedut の veth に付けると重なりで拒否されるので、
    `fakedut -net-a 192.0.2.8/30 -net-b 198.51.100.8/30 -net-a6 2001:db8:1a::/64 -net-b6 2001:db8:1b::/64` のように別のサブネットにし、data_dir も実機用と分ける。
    実ポート（enp59s0f0/f1）での VLAN の確認はユーザーと相談してから。確認後に PR（ユーザーの確認を取ってから）。
    実機用の serve を F-20 のコードで起動し直すと、最初の起動で enp59s0f0/f1 の今のアドレスから ports.json を作る（以後はツールがアドレスを管理する）
@@ -179,6 +180,7 @@ macOS で Web画面を確認する方法: `go build -o <一時ディレクトリ
   fakedut は DUT 側の veth の tx-vlan-offload を止め（`netcfg.DisableTxVLANOffload`）、プローブはタグをフレームに書いて dutA から送る。setup.sh は `ethtool -K dutA txvlan off`
 - VLAN のプローブは AF_XDP では物理インターフェースでタグ付きのフレーム、AF_PACKET では VLAN サブインターフェース（`probe.Options.VLANIfname`）。ポートAの rx-vlan-offload は止めたまま戻さない
 - 試験設定の JSON にある古い `port_a.ipv4` などは `DropLegacy` で読み捨てる（`port_a` は `LegacyAddrs`、`port_b` の ipv4/ipv6 は `LegacyIPv4/6`）。結果の詳細画面は `meta.ports` が無ければ古い試験設定のアドレスを表示する
+- 検証機で `sudo pkill -f "<パターン>"` を ssh 越しに実行すると、パターンが ssh で実行中の bash のコマンド行にも一致してその接続ごと殺す。`[r]outevolley` のように括弧で一致を避ける
 - `TestInjectEstablishTimeout` は並列で重いときにまれに落ちる（以前からのタイミングの問題。単独で再実行すると通る）
 - 起動時に既に別のXDPプログラムが付いていると装着に失敗する（`ip link set dev X xdp off`）。RouteVolley のXDPは BPF link なのでプロセス終了で自動的に外れる
 - `POST /api/tests` は本文が空・`{}`・`null` なら現在の設定で開始。検証を通った設定だけを「現在の設定」として保存する

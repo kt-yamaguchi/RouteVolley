@@ -624,6 +624,20 @@ Checked for port settings (2026-12-12, on macOS; not yet on Linux):
 - Benchmarks: building a probe and handling a received probe with a VLAN tag allocate no memory and are as fast as without
 - `routevolley port show` / `port set` (saved only, as on macOS), and in Chrome in English and Japanese: "Port settings" (confirmation, saving, an overlap error), the port summaries on "Test settings" and "Route injection", and result details with and without recorded port settings
 
+Checked for port settings on Linux (2026-12-17): a second test machine with Ubuntu 22.04.5 and kernel 5.15 (not the Ubuntu 24.04 of the design document), with fakedut on veth only.
+Its physical ports were not used (not connected to a DUT); reading their state (`port show`: netlink, rx-vlan-offload through ethtool, systemd-networkd) works.
+
+- `go vet ./...` and `go test ./...`; as root, `XDPFilter` and `XDPFilterVLAN` (only probes with the port's VLAN ID go to AF_XDP) and AF_XDP on lo (`Loopback`)
+- First start: with no addresses, `ports.json` (0600) is created empty and the test stops with "Port A has no IPv4 address". With addresses set by `ip addr add` (plus an extra IPv4 address), `ports.json` takes them over, a warning names the extra address, and it is removed when the test starts
+- Untagged, 20,000 IPv4 + 20,000 IPv6 routes: all reached with AF_XDP (copy/native), no receive drops; the result records the port settings
+- `port set`: changing an address, and refusing an overlap with port B, an overlap with the management network, and VLAN 5000 (also in Japanese); every attempt is in the operation log
+- `fakedut -vlan 100` with VLAN 100 on both ports: `rvA.100` / `rvB.100` are created and recorded; all reached with AF_XDP (rx-vlan-offload of rvA turned off and recorded, "already off" in the next test) and with the `afpacket` driver (through the VLAN subinterfaces); removing the VLAN deletes the subinterfaces
+- While a test (started from the CLI and from the Web UI) or route injection runs, `routevolley port set` is refused and the Apply buttons are disabled
+- `run` and `serve` refuse to start while a port has a VLAN subinterface that RouteVolley did not create, and leave it alone
+- After fakedut recreated its veths (no addresses), `run` applies the settings again at start and the test reaches everything
+- Route injection from the CLI uses port A's addresses (1,000 IPv4 + 1,000 IPv6 routes advertised and withdrawn)
+- The Web UI through an SSH tunnel, in English and Japanese: the actual state with VLAN subinterfaces and rx-vlan-offload, removing a VLAN from the page, and the result details with VLAN and rx-vlan-offload
+
 ## Items to verify on real hardware
 
 ### Phase 1 (AF_XDP performance)
@@ -671,10 +685,10 @@ Checked for port settings (2026-12-12, on macOS; not yet on Linux):
 
 ### Port settings (F-20)
 
-- [ ] `sudo go test ./internal/probe -run XDPFilter -v` passes, including `XDPFilterVLAN` (only probes with the port's VLAN ID go to AF_XDP)
-- [ ] On the test machine with fakedut: the first start creates `ports.json` from the current addresses; `port set` and "Port settings" change the addresses (check with `ip addr`); a test runs to the end
-- [ ] `fakedut -vlan 100` with VLAN 100 on both ports: a test runs to the end with AF_XDP (the event log says rx-vlan-offload was turned off) and with the `afpacket` driver; removing the VLAN deletes the subinterfaces
-- [ ] The Apply button is disabled and `PUT /api/ports/a` and `routevolley port set` are refused while a test or route injection runs
+- [x] `sudo go test ./internal/probe -run XDPFilter -v` passes, including `XDPFilterVLAN` (only probes with the port's VLAN ID go to AF_XDP) (kernel 5.15; not yet on 6.8)
+- [x] On the test machine with fakedut: the first start creates `ports.json` from the current addresses; `port set` and "Port settings" change the addresses (check with `ip addr`); a test runs to the end
+- [x] `fakedut -vlan 100` with VLAN 100 on both ports: a test runs to the end with AF_XDP (the event log says rx-vlan-offload was turned off) and with the `afpacket` driver; removing the VLAN deletes the subinterfaces
+- [x] The Apply button is disabled and `PUT /api/ports/a` and `routevolley port set` are refused while a test or route injection runs (the API by unit tests)
 - [ ] Starting with a port that has a default route stops with an error and leaves the port unchanged (use a veth, never the management interface)
 - [ ] After a reboot, the settings are applied again when `serve` starts; a port still managed by netplan shows the warning
 - [ ] With a real NIC and DUT: VLAN probes with AF_XDP zero-copy (ixgbe), rx-vlan-offload turned off on port A, and the DUT on VLAN subinterfaces
