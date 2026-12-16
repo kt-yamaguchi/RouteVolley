@@ -20,9 +20,10 @@ DUTに最大200万経路をeBGPで一気に広報し、全プレフィックス�
 - Web画面で設定・開始・停止・進捗（1秒ごと）・結果閲覧・過去結果の比較（グラフは Apache ECharts）
 - 結果は CSV / JSON で出力
 - 経路印加（F-18）: 最大200万経路をDUTに広報し、停止するまで維持する（トラフィックなし、計測なし）
+- ローカルアカウント（管理者・利用者）でのログイン、有効期限つきの一時アカウント、API トークン、操作ログ、HTTPS（F-19）
 - Web画面とコマンドラインツールは英語（既定）と日本語に対応
 
-> **状態**: 設計書のフェーズ1〜4を実装済み。初版の後、自前で実装していた部分の一部（XDPプログラムの読み込み、YAML、WebSocket、グラフ）を
+> **状態**: 設計書のフェーズ1〜4、経路印加（F-18）、アカウントとログイン（F-19）を実装済み。初版の後、自前で実装していた部分の一部（XDPプログラムの読み込み、YAML、WebSocket、グラフ）を
 > 設計書どおりのライブラリに差し替えました。開発環境での機能確認は済んでいますが、差し替え後のXDPプログラムを実カーネルで動かすこと、
 > 実機NICでの性能（200万パケット/秒）、実機ルータでの検証（フェーズ5）はこれからです。
 > 下の「実機で確認してほしい項目」を参照してください。
@@ -70,7 +71,7 @@ sudo ip -6 addr add 2001:db8:b::1/64 dev ens1f1
 
 ```yaml
 web:
-  listen: "0.0.0.0:8080"
+  listen: "0.0.0.0:8080"   # HTTPS（「アカウントとログイン」を参照）
 data_dir: "/var/lib/routevolley"
 ports:
   a: { ifname: "ens1f0", xdp_mode: "auto", queues: 0 }   # 0 = 全キュー
@@ -93,7 +94,7 @@ cpu:
 sudo routevolley serve -c /etc/routevolley/config.yaml
 ```
 
-ブラウザで `http://<テスタ>:8080/` を開き、「試験設定」で設定を保存し、「試験実行」で開始します。
+ブラウザで `https://<テスタ>:8080/` を開いてログインし（最初の管理者は「アカウントとログイン」を参照）、「試験設定」で設定を保存し、「試験実行」で開始します。
 試験は 待機 → 準備 → BGP確立待ち → 事前チェック → 計測中 → 後処理 の順に進み、
 計測中は到達状況が1秒ごとにグラフ表示されます。終了後は「結果一覧・比較」で結果の詳細、CSV/JSONの出力、「重ねて比較」で複数結果の重ね合わせができます。
 結果詳細と比較のグラフは、マウスホイールや下のスライダーで時間軸を拡大でき、右上のボタンで範囲を選んで拡大・元に戻す・PNGで保存ができます。
@@ -194,6 +195,122 @@ sudo routevolley inject -c /etc/routevolley/config.yaml -f inject.json  # 設定
 （もう一度押すと、停止時の動作を終えずに終了します）。エラーで停止したときの終了コードは1です。`-lang ja` で日本語表示になります。
 システム設定（`-c`）から使うのはポートAのインターフェース名だけで、BGPの設定とアドレスは印加設定のものを使います。
 
+## アカウントとログイン（F-19）
+
+Web画面と API を使うにはログインが必要です。アカウントは RouteVolley のローカルアカウントで（`<data_dir>/users.json`、権限 0600。パスワードと API トークンは argon2id のハッシュで保存）、
+パスワードの照合はインターフェース（`auth.Authenticator`）で分けてあるので、LDAP や RADIUS などの認証基盤を後から足せます。
+
+| 権限 | できること |
+| --- | --- |
+| 利用者 | 試験と経路印加の開始・停止、試験設定とプロファイルの変更、結果の閲覧・削除、自分のパスワードの変更、自分の API トークンの管理 |
+| 管理者 | 利用者のすべての操作に加えて、アカウント管理（追加・変更・無効化・削除・パスワードの再設定・有効期限）と操作ログの閲覧 |
+
+システム設定（YAML）は今までどおり検証機上でだけ変更します。閲覧専用の権限はありません。
+
+### 初期設定: HTTPS と最初の管理者
+
+Web画面は **HTTPS** で提供します。`web.tls_cert` / `web.tls_key` を指定しなければ、最初の起動時に自己署名の証明書を `<data_dir>/tls/` に作り、以後はそれを使います。
+起動のたびに SHA-256 のフィンガープリントをログに出すので、最初にページを開いたときにブラウザが表示するものと見比べてください。
+
+```
+Created a self-signed HTTPS certificate /var/lib/routevolley/tls/cert.pem (valid until 2029-03-16). SHA-256 fingerprint: 7E:27:BD:...
+RouteVolley 0.1.0: https://0.0.0.0:8080/ (port A=ens1f0, port B=ens1f1, data=/var/lib/routevolley)
+There are no accounts yet. Create the first admin with: routevolley user add -admin NAME
+```
+
+自己署名の証明書は、ホスト名、`localhost`、ループバックアドレス、待ち受けアドレス（`0.0.0.0` で待ち受けるときはホストのすべてのアドレス）を含みます。有効期間は825日で、起動時に残りが30日を切っているか、待ち受けアドレスが変わっていれば作り直します。
+自社の CA の証明書を使うときは、両方のパスを指定します。
+
+```yaml
+web:
+  listen: "0.0.0.0:8443"
+  tls_cert: "/etc/routevolley/tls/cert.pem"
+  tls_key: "/etc/routevolley/tls/key.pem"
+auth:
+  session_idle_minutes: 480    # 操作が無いまま8時間でログアウト
+  audit_retention_days: 90     # 操作ログを90日保持
+```
+
+HTTP で待ち受けられるのは、ループバックアドレス（`127.0.0.1`、`::1`）で待ち受けるときだけです。その場合は、証明書か `tls: true` を指定しなければ HTTP になります。
+それ以外のアドレスで `tls: false` を指定すると起動時にエラーになります。`auth.disabled: true`（ログインなし。開発・簡易テスト用）も、ループバックで待ち受けるときだけ使えます。
+
+最初の管理者は**検証機上で**作ります。パスワード（12文字以上）は端末から入力し、画面には表示されません。
+
+```sh
+sudo routevolley user add -admin -name "山田 太郎" taro
+```
+
+アカウントが1つも無いとき、Web画面にはこの手順の案内だけが出ます。作ったら `https://<テスタ>:8080/` を開いてログインします。
+
+### アカウント管理
+
+管理者は Web画面の「アカウント管理」（または `/api/users`）でアカウントを管理します。
+
+- **追加**: ユーザー名（a-z、0-9、`.`、`_`、`-`。後から変えられない）、表示名、権限、初期パスワード、有効期限（任意）。初期パスワードは本人に伝えてください。初回ログイン時に変更を求めます
+- **一時アカウント**（VPN 経由の外部ベンダーなど）: 有効期限を入れます。その日の終わりまで使え、過ぎるとログインできず、セッションと API トークンもすぐに使えなくなります。一覧に有効期限が出て、期限切れのものは分かるように表示します
+- **無効化・有効化**: 無効なアカウントはログインできず、セッションと API トークンもすぐに使えなくなります
+- **パスワードの再設定**: 次回ログイン時に変更を求めます。ロックも解除します
+- 最後の管理者（有効で、有効期限の無いもの）は、無効化・削除・降格・有効期限の設定ができません
+
+ログインの規則: 同じアカウントで5回続けて失敗すると15分ロックします。ログインのエラーでは、ユーザーが存在するか、無効か、期限切れかを区別しません（操作ログには理由が残ります）。
+ログイン状態は Cookie（HttpOnly、SameSite=Strict、HTTPS では Secure）で保ち、操作が無いまま `auth.session_idle_minutes` 経つか、ログアウトするか、パスワードを変更したとき（その人のほかのセッション）、アカウントが無効・期限切れになったときに、すぐ無効になります。
+Web画面が自動で行うリクエスト（状態の再読み込み）は操作に数えません。`serve` を再起動すると全員がログアウトします（セッションはメモリ上で管理）。
+
+検証機上ではログインなしで次の操作ができます（最初の管理者、管理者がパスワードを忘れたとき）。
+
+```sh
+sudo routevolley user add [-admin] [-name 表示名] [-expires YYYY-MM-DD] 名前
+sudo routevolley user passwd 名前          # 新しいパスワードを設定（ロックも解除）
+sudo routevolley user list
+sudo routevolley user disable 名前
+sudo routevolley user enable 名前
+```
+
+既定では、CLI は管理者のアカウントには次回ログイン時のパスワード変更を求めず（管理者が検証機で入力したため）、利用者のアカウントには求めます（管理者が決めたため）。`-must-change` / `-no-must-change` で変えられます。
+CLI での変更は、動いている `serve` にもすぐ反映されます（たとえば無効にすると、その人のセッションが切れます）。
+
+### 試験を開始・中止した人
+
+試験を開始した人と中止した人のユーザー名、表示名、接続元IP、経路（`web`、`api`、`cli`）を meta.json（`started_by`、`stopped_by`）に記録し、結果一覧・結果詳細・比較に表示します。
+ダッシュボードと「試験実行」には、実行中の試験を誰がいつ開始したかを、「経路印加」には実行中の経路印加を誰が開始したかを表示します（経路印加は記録しません）。
+
+他の人が開始した試験や経路印加も止められます。Web画面では止める前に「Alice さんが 2026-12-12 09:30:05 に開始した試験を中止します。よろしいですか？」のように確認します。
+API で他の人が開始したものを止めるときは `?force=1` が必要です（付けないと `started_by` を含む 409 を返します）。
+検証機上の `routevolley run` はログインを求めず、OS のユーザー（`SUDO_USER`、無ければ現在のユーザー）を `cli` として記録します。
+この版より前の結果には実行者の記録がありませんが、今までどおり表示できます。
+
+### API トークン
+
+各利用者が「API トークン」の画面で自分で発行します（名前と有効期限。有効期限は任意）。トークンの値は**一度だけ**表示し、サーバにはハッシュだけを保存します。
+トークンの権限は発行者と同じで、期限切れ・削除のとき、または発行者が無効・期限切れになると使えなくなります。パスワードを変更してもトークンはそのまま使えます。
+
+```sh
+TOKEN=rv_0123456789abcdef_...
+curl --cacert cert.pem -H "Authorization: Bearer $TOKEN" https://tester:8080/api/status
+curl --cacert cert.pem -H "Authorization: Bearer $TOKEN" -X PUT --data @test.json https://tester:8080/api/config
+curl --cacert cert.pem -H "Authorization: Bearer $TOKEN" -X POST https://tester:8080/api/tests
+curl --cacert cert.pem -H "Authorization: Bearer $TOKEN" -X POST 'https://tester:8080/api/tests/current/stop?force=1'
+```
+
+`cert.pem` は検証機の `<data_dir>/tls/cert.pem` をコピーしたものです（フィンガープリントを確かめたうえで `-k` を使ってもかまいません）。
+セッション Cookie を使うリクエストは Web画面と同じオリジンからでなければならない（POST/PUT/DELETE とログインでは `Origin` ヘッダを確認する）ので、スクリプトからはトークンを使ってください。
+
+### 操作ログ
+
+ログインの成功・失敗、ログアウト、アカウントの変更、パスワードの変更・再設定、API トークンの発行・削除、試験の開始・中止、試験設定とプロファイルの保存・削除、試験結果の削除を、
+`<data_dir>/audit/YYYY-MM.jsonl`（1行1JSON。日時、ユーザー名、接続元IP、経路、操作の種類（メッセージID）、試験IDなどの対象、成功・失敗）に記録します。
+**経路印加の操作（開始・停止・設定の保存）は記録しません。** `auth.audit_retention_days` を過ぎた記録は1日1回削除します。
+管理者は「操作ログ」の画面で、期間とユーザーを指定して見られます（`GET /api/audit?from=YYYY-MM-DD&to=YYYY-MM-DD&user=名前`）。
+
+### 以前の版からの移行
+
+以前の版はログインが無く、HTTP で待ち受けていました。更新後は次のようにします。
+
+1. ループバック以外のアドレスでは **HTTPS** で待ち受けます（`web.listen` は同じまま）。ブックマークを `http://` から `https://` に変え、起動時に出る証明書のフィンガープリントを確かめるか、`web.tls_cert` / `web.tls_key` を指定してください
+2. 検証機で最初の管理者を作り（`sudo routevolley user add -admin 名前`）、ログインして、「アカウント管理」でほかの人のアカウントを作ります
+3. API を呼ぶスクリプトには API トークン（`Authorization: Bearer`）と `https://` が必要です
+4. `127.0.0.1` で待ち受ける設定は HTTP のままで、ログインを求めます。ログインなしにしたいときだけ `auth.disabled: true` を追加します（ループバックのみ）
+
 ## 簡易テスト環境
 
 実機がなくても動作確認できる環境を2種類用意しています。どちらも veth 上の AF_XDP はコピーモードになるため、**機能の確認用**です（10万経路程度まで）。
@@ -228,7 +345,7 @@ sudo bin/fakedut -show-attrs                      # 受信した経路属性と�
 
 | ファイル | 内容 |
 | --- | --- |
-| meta.json | 試験条件、ツールのバージョン、NIC・AF_XDPモード、開始・終了時刻、終了理由、主要指標、BGP・プローブの統計 |
+| meta.json | 試験条件、ツールのバージョン、NIC・AF_XDPモード、開始・終了時刻、終了理由、主要指標、BGP・プローブの統計、試験を開始した人と中止した人（`started_by`、`stopped_by`） |
 | arrivals.bin | プレフィックスIDごとの初回到達・最終到達（T0からのナノ秒、未到達は -1）と受信数。`RVA1` + 件数(uint32) + 20バイト固定長レコード（リトルエンディアン） |
 | curve.csv | 10ms刻みの累積曲線 `elapsed_ms, reached, reached_ratio, reached_v4, reached_ratio_v4, reached_v6, reached_ratio_v6` |
 | events.log | BGPイベント・状態遷移・警告。英語（T0以降は `[T0+秒]` 付き） |
@@ -242,7 +359,8 @@ sudo bin/fakedut -show-attrs                      # 受信した経路属性と�
 
 ## API
 
-画面からできることはすべてAPIでもできます（初版は認証なし。社内ネットワーク限定で使ってください）。
+画面からできることはすべてAPIでもできます。ログインと `/api/i18n/{lang}` 以外の API には、セッション Cookie か API トークン（`Authorization: Bearer`）が必要で、無ければ 401 を返します。
+管理者専用の API は利用者には 403 を返します。管理者が設定したパスワードを変更するまでの間も、パスワード変更以外の API は 403 になります。
 
 | メソッド | パス | 内容 |
 | --- | --- | --- |
@@ -252,7 +370,7 @@ sudo bin/fakedut -show-attrs                      # 受信した経路属性と�
 | POST | /api/config/validate | 試験設定の検証のみ |
 | GET / POST / DELETE | /api/profiles, /api/profiles/{name} | 設定プロファイルの一覧・取得・保存（`{"name","config"}`）・削除 |
 | POST | /api/tests | 試験開始（本文が空なら現在の設定）。試験IDを返す |
-| POST | /api/tests/{id}/stop | 試験の中止（`current` で実行中の試験） |
+| POST | /api/tests/{id}/stop | 試験の中止（`current` で実行中の試験）。他の人が開始した試験は `?force=1` が必要（無ければ `started_by` を含む 409） |
 | GET | /api/tests | 試験結果の一覧 |
 | GET / DELETE | /api/tests/{id} | 試験結果の詳細（meta.json）・削除 |
 | GET | /api/tests/{id}/curve | 累積曲線（10ms刻み） |
@@ -264,15 +382,25 @@ sudo bin/fakedut -show-attrs                      # 受信した経路属性と�
 | GET / PUT | /api/inject/config | 現在の経路印加設定の取得・保存（PUT は検証結果も返す） |
 | POST | /api/inject/validate | 経路印加設定の検証のみ。ファミリごとのアドレス範囲・経路長と AS_PATH を返す |
 | POST | /api/inject/start | 経路印加の開始（本文が空なら現在の設定）。試験の実行中は 409 |
-| POST | /api/inject/stop | 経路印加の停止（設定の「停止時の動作」を行う） |
+| POST | /api/inject/stop | 経路印加の停止（設定の「停止時の動作」を行う。他の人が開始したものは `?force=1`） |
 | GET | /api/inject/status | 経路印加の状態・カウンタ・BGPセッション（WebSocket でも `inject` として1秒ごとに配信） |
+| POST | /api/auth/login | ログイン（`{"user","password"}`。セッション Cookie を設定）。自サイトの `Origin` ヘッダが必要 |
+| POST | /api/auth/logout | ログアウト |
+| GET | /api/auth/me | ログイン中のユーザー（ログインが無効なら `auth_disabled`） |
+| PUT | /api/auth/password | 自分のパスワードの変更（`{"current","new"}`） |
+| GET / POST | /api/auth/tokens | 自分の API トークンの一覧・発行（`{"name","expires_at"}`。トークンの値は一度だけ返す） |
+| DELETE | /api/auth/tokens/{id} | 自分の API トークンの削除 |
+| GET / POST | /api/users | アカウントの一覧・追加（`{"name","display_name","role","password","expires_at"}`）（管理者） |
+| PUT / DELETE | /api/users/{name} | アカウントの変更（`display_name`、`role`、`disabled`、`expires_at`（null で無期限）、`password`（再設定））・削除（管理者） |
+| GET | /api/audit?from=&to=&user= | 操作ログ（日付は YYYY-MM-DD、両端の日を含む。既定は直近7日）（管理者） |
 
 ```sh
-curl -X PUT  --data @test.json http://tester:8080/api/config
-curl -X POST http://tester:8080/api/tests
-curl -X POST http://tester:8080/api/inject/start      # 現在の設定で経路印加
-curl http://tester:8080/api/tests/20261204-153000-001
-curl -H 'Accept-Language: ja' -X POST http://tester:8080/api/config/validate --data @test.json   # メッセージを日本語で
+AUTH="Authorization: Bearer $TOKEN"     # API トークン（「API トークン」を参照）
+curl --cacert cert.pem -H "$AUTH" -X PUT --data @test.json https://tester:8080/api/config
+curl --cacert cert.pem -H "$AUTH" -X POST https://tester:8080/api/tests
+curl --cacert cert.pem -H "$AUTH" -X POST https://tester:8080/api/inject/start      # 現在の設定で経路印加
+curl --cacert cert.pem -H "$AUTH" https://tester:8080/api/tests/20261204-153000-001
+curl --cacert cert.pem -H "$AUTH" -H 'Accept-Language: ja' -X POST https://tester:8080/api/config/validate --data @test.json   # メッセージを日本語で
 ```
 
 エラー・検証メッセージは `Accept-Language` ヘッダに合わせます（指定がなければ英語）。エラーは `{"error": "<メッセージ>", "error_id": "<メッセージID>"}` の形で返します。
@@ -290,7 +418,10 @@ internal/routegen/  経路生成、プローブアドレス決定、重なり検
 internal/probe/     プローブの形式、AF_XDP / AF_PACKET 送受信、XDPプログラム（cilium/ebpf）、送信ペース制御、到達記録
 internal/engine/    試験シーケンス（6状態）、経路印加（別の状態機械）
 internal/store/     結果保存、指標・累積曲線の計算、CSV出力
-internal/api/       REST API、WebSocket（coder/websocket）
+internal/api/       REST API、WebSocket（coder/websocket）、認証のミドルウェア
+internal/auth/      ローカルアカウント、パスワードとトークンのハッシュ（argon2id）、ログインのロック、セッション、API トークン
+internal/audit/     操作ログ（月ごとの JSON Lines、保持期間）
+internal/webtls/    HTTPS の証明書（指定したもの、またはデータディレクトリに保存する自己署名の証明書）
 internal/config/    システム設定（YAML、go.yaml.in/yaml/v3）・試験設定
 internal/i18n/      メッセージカタログ（locales/en.json、locales/ja.json）とメッセージの組み立て
 web/                Web画面（src: TypeScript、static: HTML/CSS、dist: ビルド済み）。グラフは Apache ECharts
@@ -322,6 +453,19 @@ deploy/             設定例、systemdユニット
 | API | 11章の表 | 追加: `DELETE /api/tests/{id}`、`POST /api/config/validate`、`GET /api/tests/{id}/unreached`、`/events`、`/api/system` | 画面の機能に必要なため |
 | ポートBのXDP | ポートAにXDPフィルタを装着（ポートBは送信のみ） | ポートBにも、すべてのフレームをカーネルに渡すXDPプログラム（XDP_PASS）を装着する（`xdp_mode` が copy / generic のときは装着しない）。送信用ソケットにも受信用のフレームを渡す | ixgbe は XDP プログラムが無いと AF_XDP のゼロコピー送信を開始しない（送信の起動が EINVAL）。ゼロコピーではそのキューの受信バッファも AF_XDP の UMEM から取るため、受信用のフレームが無いと ARP/ND の応答が捨てられる。装着時にリンクがリセットされる NIC があるので、リンクが戻るまで最大15秒待つ |
 | 試験ツール | netns＋FRRの簡易テスト環境 | 加えて fakedut（FRR不要のソフトウェアDUT） | FIBインストール速度を制御でき、V-04〜V-06を手軽に確認できる |
+| ログイン: メッセージ | — | パスワードの誤り、存在しないユーザー、無効・期限切れのアカウントは、すべて「ユーザー名またはパスワードが違います」。ロックだけはそう表示する | どのユーザー名が存在するか、その状態を知られないため。本当の理由は操作ログに残る。ユーザーと相談して決めた |
+| ログイン: セッション Cookie | HttpOnly、Secure、SameSite=Strict | Secure は HTTPS のときだけ付ける | Safari は `http://127.0.0.1` からの Secure 付き Cookie を保存しないため、ループバックの HTTP 構成でログインできなくなる。HTTPS（ループバック以外は必ず HTTPS）では常に Secure |
+| ログイン: ループバックの HTTP | HTTP はループバックのときだけ許可 | `web.tls` を追加。ループバックでは HTTP が既定で、`tls: true` で自己署名の HTTPS。それ以外で `tls: false` はエラー | testenv の構成を SSH トンネル越しの HTTP のまま使えるようにするため。ユーザーと相談して決めた |
+| ログイン: CSRF 対策 | POST/PUT/DELETE は Origin が自サイトか確認 | セッション Cookie を使うリクエスト（とログイン）で確認し、Origin が無いものも拒否する。API トークンのリクエストは確認しない | トークンはブラウザが自動で送らないので CSRF の対象外。Origin を必須にすると curl から使えない |
+| ログイン: 無操作の期限 | 操作が無いまま `session_idle_minutes` でログアウト | WebSocket の配信と、Web画面が自動で行う状態の再読み込み（`X-RV-Background`）は操作に数えない | 数えると、画面を開いたままにすると期限が来なくなる |
+| ログイン: セッションとロック | サーバ側で管理 | メモリ上で管理。`serve` を再起動すると全員がログアウトし、ロックも解除される | 簡単で、サーバの再起動はまれなため。CLI でのパスワード再設定（新しいパスワード）でもロックは解除される |
+| 最後の管理者 | 無効化・削除・降格できない | 有効期限も設定できない（守る対象は「有効で有効期限の無い管理者」） | 最後の管理者に期限があると、後で誰も管理できなくなる |
+| 他の人が開始したものの停止 | 画面で警告する | API では `?force=1` を付けないと `started_by` を含む 409 を返す | スクリプトが気づかずに他の人の試験を止めないため。ユーザーと相談して決めた |
+| 自分のパスワードの変更 | その人のセッションを無効にする | 変更したセッションは残し、ほかのセッションを無効にする。API トークンはそのまま | ユーザーと相談して決めた |
+| 有効期限 | 任意 | 日付で指定し、その日の終わり（ローカル時刻）まで使える。トークンは無期限も可 | ユーザーと相談して決めた（トークンの有効期限は任意） |
+| `routevolley user` の変更要求 | 管理者が作成・再設定したアカウントは初回ログイン時に変更を求める | CLI では管理者のアカウントには求めず（管理者が検証機で入力したため）、利用者のアカウントには求める。`-must-change` / `-no-must-change` で変えられる | ユーザーと相談して決めた |
+| ユーザー名 | — | a-z、0-9、`.`、`_`、`-` の1〜32文字で、英小文字か数字で始まる。変更できない | URL と操作ログに使うため。名前が変わらないので記録の意味が変わらない |
+| 自己署名の証明書 | 作ってデータディレクトリに保存する | 有効期間825日。期限まで30日を切るか、待ち受けアドレスを含まなければ作り直す | 825日は、利用者が信頼する証明書として macOS/iOS が受け付ける最長の期間 |
 | 経路印加: プレフィックスの配置（インターネット分布） | シャッフルした順に、前のプレフィックスの次の境界に置く | 空いている最も低い境界に置き、境界合わせで空いた隙間を後のプレフィックスで埋める | 前の次に置くと隙間が無駄になり、IPv4 /16〜/24 の100万経路で使える空間の55%で済むところを83%使い、最小 /8 では収まらない。ユーザーと相談して決めた |
 
 ## 開発環境で確認したこと
@@ -384,6 +528,12 @@ deploy/             設定例、systemdユニット
 - どの試験でも1プレフィックスだけ未到達だった。DUT自身がその範囲のアドレスを使っていたためで（「DUTの準備」参照）、ツールの問題ではない
 - 同じ試験を Web画面から実行できること（ユーザーが確認）
 
+アカウントとログインで確認したこと（2026-12-12、macOS）:
+
+- `go vet ./...`、`go test ./...`、`make web`。単体テスト: argon2id のハッシュ、アカウントのファイル（権限、別プロセスからの変更）、ロック（5回、15分、存在しない名前、再設定での解除）、有効期限、無効化、最後の管理者、セッションの無操作の期限と無効化（パスワード変更で今のセッションは残る）、トークン、ミドルウェア（ログイン不要の範囲、401/403、Origin）、HTTP と HTTPS での Cookie の属性、セッションが無効になったときの WebSocket の切断、自動のリクエストでセッションが延びないこと、HTTP と `auth.disabled` を許可する条件、自己署名の証明書、操作ログと保持期間、経路印加が操作ログに記録されないこと
+- `routevolley user add/list/disable`、自己署名の証明書での HTTPS の `serve`、curl でのログイン・トークン・操作ログ
+- Chrome とサンプル結果で、英語・日本語それぞれ: ログイン画面とそのエラー、アカウントが無いときの案内、アカウントの追加、初回ログイン時のパスワード変更、API トークン、操作ログ、結果一覧・詳細・比較での開始者と中止者
+
 ## 実機で確認してほしい項目
 
 ### フェーズ1（AF_XDP性能）
@@ -422,6 +572,13 @@ deploy/             設定例、systemdユニット
 - [ ] 停止後、どちらの停止時の動作（取り消してから切断、そのまま切断）でもDUTから経路が消える
 - [ ] 長時間（数時間）維持してもセッションが切れない
 
+### アカウントとログイン（F-19）
+
+- [ ] 検証機の fakedut で、英語・日本語それぞれ: CLI で管理者を作成 → ログイン → 一時アカウントを作成して期限切れにする → 別のユーザーで試験を開始し、もう一人が警告を見て中止 → 結果に開始者と中止者が出る → 操作ログに記録されている
+- [ ] 自己署名の証明書での HTTPS: 起動時のフィンガープリントがブラウザの表示と一致し、再起動後も同じ証明書を使う
+- [ ] `serve` の動作中に `routevolley user disable` で無効にすると、その人の Web画面がすぐログアウトする
+- [ ] 古い結果（`started_by` が無いもの）も今までどおり表示できる
+
 ## ライセンス
 
 MIT License（[LICENSE](LICENSE)）
@@ -433,7 +590,9 @@ MIT License（[LICENSE](LICENSE)）
 | [cilium/ebpf](https://github.com/cilium/ebpf) | MIT | XDPプログラムの読み込み・装着 |
 | [coder/websocket](https://github.com/coder/websocket) | ISC | 進捗配信（WebSocket） |
 | [go.yaml.in/yaml/v3](https://github.com/yaml/go-yaml) | MIT / Apache-2.0 | システム設定の読み込み |
-| [golang.org/x/sys](https://pkg.go.dev/golang.org/x/sys) | BSD-3-Clause | cilium/ebpf が使用 |
+| [golang.org/x/crypto](https://pkg.go.dev/golang.org/x/crypto) | BSD-3-Clause | パスワードと API トークンの argon2id ハッシュ |
+| [golang.org/x/term](https://pkg.go.dev/golang.org/x/term) | BSD-3-Clause | 端末からのパスワード入力（`routevolley user`） |
+| [golang.org/x/sys](https://pkg.go.dev/golang.org/x/sys) | BSD-3-Clause | cilium/ebpf と golang.org/x/term が使用 |
 | [Apache ECharts](https://echarts.apache.org/) | Apache-2.0 | Web画面のグラフ |
 | [ZRender](https://github.com/ecomfe/zrender) | BSD-3-Clause | ECharts が使用 |
 | [tslib](https://github.com/microsoft/tslib) | 0BSD | ECharts が使用 |

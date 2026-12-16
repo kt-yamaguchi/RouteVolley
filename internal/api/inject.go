@@ -93,7 +93,9 @@ func (s *Server) startInject(w http.ResponseWriter, r *http.Request) {
 		}
 		explicit = true
 	}
-	if err := s.eng.InjectStart(*c); err != nil {
+	// Route injection is shown with who started it, but is not written to
+	// the operation log (design ch.18).
+	if err := s.eng.InjectStart(*c, from(r).actor()); err != nil {
 		code := http.StatusBadRequest
 		if errors.Is(err, engine.ErrTestRunning) || errors.Is(err, engine.ErrInjectBusy) {
 			code = http.StatusConflict
@@ -107,7 +109,13 @@ func (s *Server) startInject(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, s.eng.InjectStatus())
 }
 
+// stopInject stops route injection; one started by another user only with
+// ?force=1, as for tests.
 func (s *Server) stopInject(w http.ResponseWriter, r *http.Request) {
+	if by := s.eng.InjectStatus().StartedBy; by != nil && s.eng.InjectStatus().State != engine.InjStopped && !s.mayStop(r, by) {
+		writeJSON(w, http.StatusConflict, otherStarter(r, "err.api.inject_started_by_other", by))
+		return
+	}
 	if err := s.eng.InjectStop(); err != nil {
 		writeErr(w, r, http.StatusConflict, err)
 		return

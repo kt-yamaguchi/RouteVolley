@@ -1,6 +1,15 @@
 # RouteVolley system configuration (/etc/routevolley/config.yaml)
 web:
-  listen: "0.0.0.0:8080"          # Web UI and API (no authentication in this version: use only on a trusted network)
+  listen: "0.0.0.0:8080"          # Web UI and API (HTTPS; log in with an account made by `routevolley user add`)
+  # HTTPS certificate and key (PEM). When omitted, a self-signed certificate is made in
+  # <data_dir>/tls/ and reused; its fingerprint is logged at start.
+  # tls_cert: "/etc/routevolley/tls/cert.pem"
+  # tls_key:  "/etc/routevolley/tls/key.pem"
+  # tls: false                    # plain HTTP: allowed only when listen is a loopback address
+auth:
+  session_idle_minutes: 480       # log out after this many minutes without activity
+  audit_retention_days: 90        # keep the operation log (<data_dir>/audit/) this many days
+  # disabled: true                # no login (allowed only when listen is a loopback address)
 data_dir: "/var/lib/routevolley"  # where test results and profiles are saved
 ports:
   # driver:   auto (AF_XDP, falling back to AF_PACKET) / afxdp / afpacket

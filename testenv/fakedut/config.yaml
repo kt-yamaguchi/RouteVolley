@@ -1,6 +1,10 @@
 # System configuration for trying RouteVolley with testenv/fakedut
 web:
-  listen: "127.0.0.1:8080"
+  listen: "127.0.0.1:8080"   # plain HTTP on loopback (view from a Mac with ssh -L 8080:127.0.0.1:8080)
+auth:
+  session_idle_minutes: 480
+  audit_retention_days: 90
+  disabled: false            # true: no login (loopback only); create an admin with `routevolley user add -admin`
 data_dir: "/tmp/routevolley-data"
 ports:
   a: { ifname: "rvA", driver: "auto", xdp_mode: "auto" }

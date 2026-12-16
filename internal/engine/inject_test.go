@@ -206,7 +206,7 @@ func TestInjectStartStop(t *testing.T) {
 	c.Attrs.Communities = "65001:100 no-export"
 	c.Attrs.LargeCommunities = "65001:1:2 65001:3:4"
 	c.Attrs.ASPath = "65001 65010"
-	if err := e.InjectStart(c); err != nil {
+	if err := e.InjectStart(c, nil); err != nil {
 		t.Fatal(err)
 	}
 	s := waitState(t, e, InjAdvertised)
@@ -226,10 +226,10 @@ func TestInjectStartStop(t *testing.T) {
 	}
 
 	// Port A has one user at a time.
-	if _, err := e.Start(config.DefaultTest()); !errors.Is(err, ErrInjectRunning) {
+	if _, err := e.Start(config.DefaultTest(), nil); !errors.Is(err, ErrInjectRunning) {
 		t.Errorf("test start during injection: %v", err)
 	}
-	if err := e.InjectStart(c); !errors.Is(err, ErrInjectBusy) {
+	if err := e.InjectStart(c, nil); !errors.Is(err, ErrInjectBusy) {
 		t.Errorf("second injection: %v", err)
 	}
 
@@ -253,7 +253,7 @@ func TestInjectStartStop(t *testing.T) {
 func TestInjectStopClose(t *testing.T) {
 	e, p, c := injectEnv(t)
 	c.Family, c.Stop = config.FamilyIPv4, config.StopClose
-	if err := e.InjectStart(c); err != nil {
+	if err := e.InjectStart(c, nil); err != nil {
 		t.Fatal(err)
 	}
 	waitState(t, e, InjAdvertised)
@@ -265,7 +265,7 @@ func TestInjectStopClose(t *testing.T) {
 func TestInjectCombined(t *testing.T) {
 	e, p, c := injectEnv(t)
 	c.BGP.Combined = true
-	if err := e.InjectStart(c); err != nil {
+	if err := e.InjectStart(c, nil); err != nil {
 		t.Fatal(err)
 	}
 	s := waitState(t, e, InjAdvertised)
@@ -282,7 +282,7 @@ func TestInjectCombined(t *testing.T) {
 // stops with the reason shown.
 func TestInjectSessionDown(t *testing.T) {
 	e, p, c := injectEnv(t)
-	if err := e.InjectStart(c); err != nil {
+	if err := e.InjectStart(c, nil); err != nil {
 		t.Fatal(err)
 	}
 	waitState(t, e, InjAdvertised)
@@ -297,7 +297,7 @@ func TestInjectSessionDown(t *testing.T) {
 func TestInjectRefusedDuringTest(t *testing.T) {
 	e, _, c := injectEnv(t)
 	e.prog.State = Measuring
-	if err := e.InjectStart(c); !errors.Is(err, ErrTestRunning) {
+	if err := e.InjectStart(c, nil); !errors.Is(err, ErrTestRunning) {
 		t.Errorf("err %v", err)
 	}
 }
@@ -305,7 +305,7 @@ func TestInjectRefusedDuringTest(t *testing.T) {
 func TestInjectSettingsError(t *testing.T) {
 	e, _, c := injectEnv(t)
 	c.PortA.IPv4 = "192.0.2.123/24" // not on the loopback interface
-	err := e.InjectStart(c)
+	err := e.InjectStart(c, nil)
 	if !errIs(err, "err.engine.no_addr") {
 		t.Fatalf("err %v", err)
 	}
@@ -321,7 +321,7 @@ func TestInjectEstablishTimeout(t *testing.T) {
 	e.injHooks.peerPort = ln.Addr().(*net.TCPAddr).Port
 	e.injHooks.establishTimeout = 500 * time.Millisecond
 	c.Family = config.FamilyIPv4
-	if err := e.InjectStart(c); err != nil {
+	if err := e.InjectStart(c, nil); err != nil {
 		t.Fatal(err)
 	}
 	e.InjectWait()
@@ -336,7 +336,7 @@ func TestInjectStopWhileWaiting(t *testing.T) {
 	defer ln.Close()
 	e.injHooks.peerPort = ln.Addr().(*net.TCPAddr).Port
 	c.Family = config.FamilyIPv4
-	if err := e.InjectStart(c); err != nil {
+	if err := e.InjectStart(c, nil); err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(100 * time.Millisecond)

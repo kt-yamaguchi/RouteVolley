@@ -68,9 +68,9 @@ func failErr(reason string, err error) error {
 	return &endErr{reason, err}
 }
 
-func (e *Engine) run(ctx context.Context, id string, cfg config.TestConfig) *store.Meta {
+func (e *Engine) run(ctx context.Context, id string, cfg config.TestConfig, by *store.Actor) *store.Meta {
 	r := &runState{e: e, cfg: cfg}
-	r.meta = &store.Meta{ID: id, TestID: newTestID(), Version: e.version, StartedAt: time.Now(), Config: cfg}
+	r.meta = &store.Meta{ID: id, TestID: newTestID(), Version: e.version, StartedAt: time.Now(), Config: cfg, StartedBy: by}
 	e.event("ev.test_start", "id", id, "test_id", strconv.FormatUint(uint64(r.meta.TestID), 10))
 	err := r.execute(ctx)
 	switch {
@@ -98,6 +98,11 @@ func (e *Engine) run(ctx context.Context, id string, cfg config.TestConfig) *sto
 	}
 	r.finish(ctx)
 	r.meta.EndedAt = time.Now()
+	if r.meta.EndReason == store.EndAborted {
+		e.mu.Lock()
+		r.meta.StoppedBy = e.stoppedBy
+		e.mu.Unlock()
+	}
 	if err := e.st.SaveMeta(r.meta); err != nil {
 		e.event("ev.save_failed", "err", err)
 	}

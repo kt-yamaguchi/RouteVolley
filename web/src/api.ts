@@ -29,6 +29,24 @@ export interface SessionStatus {
   peer: string; families: string[]; state: string; detail?: string; detail_msg?: Msg | null; update_done_ms?: number | null; rx_updates: number;
 }
 
+// Who started or stopped a test (or started route injection). Results saved
+// before accounts existed have none.
+export interface Actor { user?: string; name?: string; ip?: string; via: string; at?: string }
+
+export interface Identity { name: string; display_name: string; role: string; must_change: boolean; expires_at?: string | null }
+export interface Me { auth_disabled: boolean; user?: Identity | null; via: string; idle_minutes?: number }
+
+export interface UserInfo {
+  name: string; display_name: string; role: string; disabled: boolean; expired: boolean; expires_at?: string | null;
+  must_change: boolean; last_login?: string | null; created_at: string; locked_until?: string | null; tokens: number;
+}
+
+export interface TokenInfo { id: string; name: string; created_at: string; expires_at?: string | null; expired: boolean; token?: string }
+
+export interface AuditRecord {
+  at: string; user: string; ip?: string; via?: string; op: string; target?: string; ok: boolean; detail?: Msg | null;
+}
+
 export interface Progress {
   state: string; test_id?: string; message?: string; message_msg?: Msg | null; error?: string; error_msg?: Msg | null;
   elapsed_ms: number; timeout_sec: number;
@@ -38,6 +56,7 @@ export interface Progress {
   sessions: SessionStatus[] | null;
   precheck?: { sent: number; hits: number; samples?: string[] } | null;
   cooldown_left?: number;
+  started_by?: Actor | null;
 }
 
 export interface LivePoint { ms: number; reached: number; v4: number; v6: number }
@@ -46,6 +65,7 @@ export interface PortStatus { name: string; ifname: string; exists: boolean; ope
 
 export interface Summary {
   id: string; started_at: string; end_reason: string; note?: string; metrics: Metrics; v4: number; v6: number;
+  started_by?: Actor | null; stopped_by?: Actor | null;
 }
 
 export interface Status {
@@ -79,6 +99,7 @@ export interface InjectStatus {
   state: string; started_at?: string | null; elapsed_ms: number; total: number; advertised: number;
   update_done_ms?: number | null; rx_updates: number; as_path?: string; plans?: FamilyPlan[] | null;
   sessions: InjectSession[] | null; error?: string; error_msg?: Msg | null; error_at?: string | null;
+  started_by?: Actor | null;
 }
 
 export interface InjectValidation {
@@ -99,6 +120,7 @@ export interface Meta {
   probe: { sent: number; received: number; duplicate: number; stale: number; invalid: number; not_probe: number; drops: number; late_periods: number; max_lag_ms: number };
   precheck?: { sent: number; hits: number; samples?: string[] } | null;
   warnings?: string[] | null; warnings_msg?: Msg[] | null; has_arrivals: boolean;
+  started_by?: Actor | null; stopped_by?: Actor | null;
 }
 
 export interface Curve {
@@ -114,28 +136,59 @@ export interface Ev { at?: string; t0_ns?: number | null; msg?: Msg | null; line
 
 export interface Done { id: string; end_reason: string; detail?: string; detail_msg?: Msg | null }
 
-// ApiError carries the server's message (already in the display language)
-// and its message ID.
+// ApiError carries the server's message (already in the display language),
+// its message ID and the HTTP status.
 export class ApiError extends Error {
-  constructor(message: string, readonly id?: string) { super(message); }
+  constructor(message: string, readonly id?: string, readonly status = 0, readonly data?: any) { super(message); }
 }
 
-async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const r = await fetch(path, {
-    method,
-    headers: { "Accept-Language": currentLang(), ...(body === undefined ? {} : { "Content-Type": "application/json" }) },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
+// onAuthLost is called when a request is refused because the session has
+// ended (401) or the password must be changed first (403).
+let onAuthLost: (e: ApiError) => void = () => {};
+export function setAuthHandler(f: (e: ApiError) => void) { onAuthLost = f; }
+
+interface CallOpts {
+  // background: a request the UI makes on its own (it does not keep the
+  // session alive).
+  background?: boolean;
+  // noAuthHook: the caller handles 401 itself (login, the first /me).
+  noAuthHook?: boolean;
+}
+
+async function call<T>(method: string, path: string, body?: unknown, opts: CallOpts = {}): Promise<T> {
+  const headers: Record<string, string> = { "Accept-Language": currentLang(), "X-RV-Client": "web" };
+  if (body !== undefined) headers["Content-Type"] = "application/json";
+  if (opts.background) headers["X-RV-Background"] = "1";
+  const r = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), credentials: "same-origin" });
   if (r.status === 204) return undefined as T;
   const text = await r.text();
   let data: any = null;
   try { data = text ? JSON.parse(text) : null; } catch { data = null; }
-  if (!r.ok) throw new ApiError((data && data.error) || `HTTP ${r.status}`, data?.error_id);
+  if (!r.ok) {
+    const e = new ApiError((data && data.error) || `HTTP ${r.status}`, data?.error_id, r.status, data);
+    if (!opts.noAuthHook && (r.status === 401 || (r.status === 403 && e.id === "err.auth.must_change"))) onAuthLost(e);
+    throw e;
+  }
   return data as T;
 }
 
+const enc = encodeURIComponent;
+
 export const api = {
-  status: () => call<Status>("GET", "/api/status"),
+  me: (background = false) => call<Me>("GET", "/api/auth/me", undefined, { background, noAuthHook: true }),
+  login: (user: string, password: string) => call<Me>("POST", "/api/auth/login", { user, password }, { noAuthHook: true }),
+  logout: () => call<void>("POST", "/api/auth/logout", undefined, { noAuthHook: true }),
+  changePassword: (current: string, next: string) => call<void>("PUT", "/api/auth/password", { current, new: next }),
+  tokens: () => call<TokenInfo[]>("GET", "/api/auth/tokens"),
+  createToken: (name: string, expires_at: string | null) => call<TokenInfo>("POST", "/api/auth/tokens", { name, expires_at }),
+  deleteToken: (id: string) => call<void>("DELETE", "/api/auth/tokens/" + enc(id)),
+  users: () => call<UserInfo[]>("GET", "/api/users"),
+  addUser: (u: { name: string; display_name: string; role: string; password: string; expires_at: string | null }) => call<void>("POST", "/api/users", u),
+  updateUser: (name: string, change: Record<string, unknown>) => call<void>("PUT", "/api/users/" + enc(name), change),
+  deleteUser: (name: string) => call<void>("DELETE", "/api/users/" + enc(name)),
+  audit: (from: string, to: string, user: string) =>
+    call<{ records: AuditRecord[]; truncated: boolean; limit: number }>("GET", `/api/audit?from=${enc(from)}&to=${enc(to)}&user=${enc(user)}`),
+  status: (background = false) => call<Status>("GET", "/api/status", undefined, { background }),
   system: () => call<any>("GET", "/api/system"),
   config: () => call<TestConfig>("GET", "/api/config"),
   defaultConfig: () => call<TestConfig>("GET", "/api/config/default"),
@@ -146,7 +199,7 @@ export const api = {
   saveProfile: (name: string, config: TestConfig) => call<{ name: string }>("POST", "/api/profiles", { name, config }),
   deleteProfile: (n: string) => call<void>("DELETE", "/api/profiles/" + encodeURIComponent(n)),
   start: (c?: TestConfig) => call<{ id: string }>("POST", "/api/tests", c),
-  stop: () => call<unknown>("POST", "/api/tests/current/stop"),
+  stop: (force = false) => call<unknown>("POST", "/api/tests/current/stop" + (force ? "?force=1" : "")),
   tests: () => call<Summary[]>("GET", "/api/tests"),
   test: (id: string) => call<Meta>("GET", "/api/tests/" + id),
   deleteTest: (id: string) => call<void>("DELETE", "/api/tests/" + id),
@@ -157,7 +210,7 @@ export const api = {
   saveInjectConfig: (c: InjectConfig) => call<InjectValidation>("PUT", "/api/inject/config", c),
   validateInject: (c: InjectConfig) => call<InjectValidation>("POST", "/api/inject/validate", c),
   injectStart: (c?: InjectConfig) => call<InjectStatus>("POST", "/api/inject/start", c),
-  injectStop: () => call<InjectStatus>("POST", "/api/inject/stop"),
+  injectStop: (force = false) => call<InjectStatus>("POST", "/api/inject/stop" + (force ? "?force=1" : "")),
   injectStatus: () => call<InjectStatus>("GET", "/api/inject/status"),
 };
 
@@ -169,15 +222,27 @@ export type WsMessage =
   | { type: "inject"; data: InjectStatus }
   | { type: "inject_event"; data: Ev };
 
-// Live connection with automatic reconnect.
-export function connectWS(onMsg: (m: WsMessage) => void, onState: (up: boolean) => void) {
+// Live connection with automatic reconnect. The server closes it with code
+// 4001 when the session ends; then onEnded is called and it stays closed.
+// The returned function closes it for good (logout).
+export function connectWS(onMsg: (m: WsMessage) => void, onState: (up: boolean) => void, onEnded: () => void): () => void {
   let delay = 500;
+  let stopped = false;
+  let ws: WebSocket | null = null;
+  let timer = 0;
   const open = () => {
     const proto = location.protocol === "https:" ? "wss:" : "ws:";
-    const ws = new WebSocket(`${proto}//${location.host}/api/ws`);
+    ws = new WebSocket(`${proto}//${location.host}/api/ws`);
     ws.onopen = () => { delay = 500; onState(true); };
     ws.onmessage = (e) => { try { onMsg(JSON.parse(e.data)); } catch { /* ignore */ } };
-    ws.onclose = () => { onState(false); setTimeout(open, delay); delay = Math.min(delay * 2, 8000); };
+    ws.onclose = (e) => {
+      if (stopped) return;
+      if (e.code === 4001) { stopped = true; onEnded(); return; }
+      onState(false);
+      timer = window.setTimeout(open, delay);
+      delay = Math.min(delay * 2, 8000);
+    };
   };
   open();
+  return () => { stopped = true; clearTimeout(timer); ws?.close(); };
 }

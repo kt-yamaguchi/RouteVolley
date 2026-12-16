@@ -47,7 +47,7 @@ func inject(args []string) error {
 
 	ch, cancelSub := eng.Subscribe()
 	defer cancelSub()
-	if err := eng.InjectStart(*c); err != nil {
+	if err := eng.InjectStart(*c, cliActor()); err != nil {
 		return err
 	}
 	sig := make(chan os.Signal, 2)

@@ -74,6 +74,7 @@ type Progress struct {
 	Sessions     []SessionStatus `json:"sessions"`
 	Precheck     *store.Precheck `json:"precheck,omitempty"`
 	CooldownLeft int             `json:"cooldown_left,omitempty"`
+	StartedBy    *store.Actor    `json:"started_by,omitempty"`
 }
 
 // PortStatus is the link state of a tester port.
@@ -153,6 +154,8 @@ type Engine struct {
 	cancel   context.CancelFunc
 	runDone  chan struct{}
 	lastMeta *store.Meta
+	// stoppedBy is who aborted the running test (the first request counts).
+	stoppedBy *store.Actor
 
 	// Route injection (inject.go). injRun is set while an injection is
 	// running; together with the test state it keeps port A to one user.
@@ -295,8 +298,8 @@ func portStatus(name, ifname string) PortStatus {
 var ErrBusy = i18n.New("err.engine.busy")
 
 // Start validates the configuration and starts a test in the background.
-// It returns the test ID.
-func (e *Engine) Start(cfg config.TestConfig) (string, error) {
+// It returns the test ID. by (may be nil) is recorded as who started it.
+func (e *Engine) Start(cfg config.TestConfig, by *store.Actor) (string, error) {
 	cfg.Defaults()
 	if _, err := cfg.Resolve(); err != nil {
 		return "", err
@@ -321,11 +324,19 @@ func (e *Engine) Start(cfg config.TestConfig) (string, error) {
 	e.events = nil
 	e.live = nil
 	e.t0 = 0
-	e.prog = Progress{State: Preparing, TestID: id, TimeoutSec: cfg.Test.TimeoutSec}
+	if by != nil {
+		a := *by
+		if a.At.IsZero() {
+			a.At = time.Now()
+		}
+		by = &a
+	}
+	e.stoppedBy = nil
+	e.prog = Progress{State: Preparing, TestID: id, TimeoutSec: cfg.Test.TimeoutSec, StartedBy: by}
 	done := e.runDone
 	e.mu.Unlock()
 	go func() {
-		m := e.run(ctx, id, cfg)
+		m := e.run(ctx, id, cfg, by)
 		e.mu.Lock()
 		e.lastMeta = m
 		e.runDone = nil
@@ -340,17 +351,41 @@ func (e *Engine) Start(cfg config.TestConfig) (string, error) {
 }
 
 // Stop aborts the running test (id may be empty for "the current one").
-func (e *Engine) Stop(id string) error {
+// by (may be nil) is recorded as who aborted it.
+func (e *Engine) Stop(id string, by *store.Actor) error {
 	e.mu.Lock()
-	defer e.mu.Unlock()
 	if e.cancel == nil {
+		e.mu.Unlock()
 		return i18n.New("err.engine.not_running")
 	}
 	if id != "" && id != e.prog.TestID {
+		e.mu.Unlock()
 		return i18n.New("err.engine.not_running_id", "id", id)
 	}
+	first := e.stoppedBy == nil && by != nil
+	if first {
+		a := *by
+		if a.At.IsZero() {
+			a.At = time.Now()
+		}
+		e.stoppedBy = &a
+	}
 	e.cancel()
+	e.mu.Unlock()
+	if first {
+		e.event("ev.abort_by", "user", by.Label(), "via", by.Via)
+	}
 	return nil
+}
+
+// StartedBy returns who started the running test (nil if none or unknown).
+func (e *Engine) StartedBy() *store.Actor {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.cancel == nil {
+		return nil
+	}
+	return e.prog.StartedBy
 }
 
 // Wait blocks until the running test (if any) has finished and returns its

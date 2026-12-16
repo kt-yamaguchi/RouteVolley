@@ -163,3 +163,36 @@ pre.log { background: #17202b; color: #d8e0e8; font-size: .78rem; line-height: 1
 .inj-fam.ipv6 { border-top-color: var(--teal); }
 .inj-fam h3 { margin: .2rem 0 .6rem; }
 code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: .88em; background: #eef1f4; padding: .05rem .3rem; border-radius: var(--radius-s); overflow-wrap: anywhere; }
+
+/* ---- accounts and login ---- */
+.nav-admin { display: grid; gap: .15rem; margin-top: .6rem; }
+.nav-group { color: #93a0ae; font-size: .76rem; letter-spacing: .04em; text-transform: uppercase; padding: .4rem .6rem .1rem; }
+html:lang(ja) .nav-group { text-transform: none; letter-spacing: 0; }
+.nav-user { display: grid; gap: .1rem; border-bottom: 1px solid #3d4b5d; padding-bottom: .6rem; margin-bottom: .4rem; }
+.nav-user .who { color: #fff; font-weight: 600; padding: 0 .6rem .3rem; overflow-wrap: anywhere; }
+.nav-user .who .muted { font-weight: 400; }
+.side .nav-user a { padding: .3rem .6rem; font-size: .88rem; }
+.nav-logout { background: transparent; border: none; color: #c9d2dc; text-align: left; padding: .3rem .6rem; font-size: .88rem; border-radius: var(--radius-s); cursor: pointer; }
+.nav-logout:hover { background: #2a3646; color: #fff; }
+body.anon .shell { grid-template-columns: minmax(0, 1fr); }
+body.anon .side { display: none; }
+.login-wrap { min-height: 80vh; display: grid; place-items: center; }
+.login { width: min(26rem, 100%); }
+.login .brand-line { display: flex; align-items: center; gap: .55rem; font-weight: 700; font-size: 1.15rem; margin-bottom: 1rem; }
+.login .brand-line svg { width: 34px; height: 22px; }
+.login .brand-line path { stroke: var(--blue); stroke-width: 3; fill: none; stroke-linecap: round; }
+.login form { display: grid; gap: .8rem; }
+.login .lang-switch { border-color: var(--line); margin-top: 1rem; }
+.login .lang-switch button { color: var(--ink-2); }
+.login .lang-switch button + button { border-left-color: var(--line); }
+.login .lang-switch button:hover { background: var(--line-2); color: var(--ink); }
+.login .lang-switch button[aria-pressed="true"] { background: var(--blue-soft); color: var(--ink); }
+.stack { display: grid; gap: .8rem; max-width: 30rem; }
+pre.cmd, code.cmd { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .86rem; background: var(--line-2); border-radius: var(--radius-s); }
+pre.cmd { padding: .6rem .8rem; white-space: pre-wrap; overflow-wrap: anywhere; margin: .4rem 0 .8rem; }
+.secret { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; overflow-wrap: anywhere; user-select: all; }
+.started-by { color: var(--ink-2); }
+.fields.top { align-items: start; }
+td.actor { min-width: 8rem; }
+/* until the password set by an admin is changed, only "log out" is offered */
+body.must-change .side > a, body.must-change .nav-admin, body.must-change .nav-user a { display: none; }

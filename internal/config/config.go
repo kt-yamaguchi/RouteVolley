@@ -4,6 +4,7 @@ package config
 
 import (
 	"encoding/json"
+	"net"
 	"net/netip"
 	"os"
 	"strconv"
@@ -27,7 +28,17 @@ type Port struct {
 type System struct {
 	Web struct {
 		Listen string `json:"listen" yaml:"listen"`
+		// TLS chooses HTTPS (true) or HTTP (false). Unset: HTTPS, except on a
+		// loopback address without tls_cert. HTTP is allowed only on loopback.
+		TLS     *bool  `json:"tls,omitempty" yaml:"tls"`
+		TLSCert string `json:"tls_cert,omitempty" yaml:"tls_cert"` // PEM; a self-signed certificate is made when empty
+		TLSKey  string `json:"tls_key,omitempty" yaml:"tls_key"`
 	} `json:"web" yaml:"web"`
+	Auth struct {
+		SessionIdleMinutes int  `json:"session_idle_minutes" yaml:"session_idle_minutes"`
+		AuditRetentionDays int  `json:"audit_retention_days" yaml:"audit_retention_days"`
+		Disabled           bool `json:"disabled" yaml:"disabled"` // no login (loopback only)
+	} `json:"auth" yaml:"auth"`
 	DataDir string `json:"data_dir" yaml:"data_dir"`
 	Ports   struct {
 		A Port `json:"a" yaml:"a"`
@@ -57,6 +68,12 @@ func LoadSystem(path string) (*System, error) {
 func (s *System) Defaults() {
 	if s.Web.Listen == "" {
 		s.Web.Listen = "0.0.0.0:8080"
+	}
+	if s.Auth.SessionIdleMinutes == 0 {
+		s.Auth.SessionIdleMinutes = 480
+	}
+	if s.Auth.AuditRetentionDays == 0 {
+		s.Auth.AuditRetentionDays = 90
 	}
 	if s.DataDir == "" {
 		s.DataDir = "/var/lib/routevolley"
@@ -88,7 +105,56 @@ func (s *System) Validate() error {
 			return i18n.New("err.config.xdp_mode", "value", p.XDPMode)
 		}
 	}
+	return s.validateWeb()
+}
+
+// validateWeb checks the Web UI settings: plain HTTP and running without
+// login are allowed only on a loopback address.
+func (s *System) validateWeb() error {
+	if _, _, err := net.SplitHostPort(s.Web.Listen); err != nil {
+		return i18n.New("err.config.listen", "value", s.Web.Listen)
+	}
+	if (s.Web.TLSCert == "") != (s.Web.TLSKey == "") {
+		return i18n.New("err.config.tls_pair")
+	}
+	if s.Web.TLSCert != "" && s.Web.TLS != nil && !*s.Web.TLS {
+		return i18n.New("err.config.tls_conflict")
+	}
+	if !s.UseTLS() && !s.LoopbackListen() {
+		return i18n.New("err.config.http_loopback", "listen", s.Web.Listen)
+	}
+	if s.Auth.Disabled && !s.LoopbackListen() {
+		return i18n.New("err.config.auth_disabled_loopback", "listen", s.Web.Listen)
+	}
+	if s.Auth.SessionIdleMinutes < 0 || s.Auth.AuditRetentionDays < 0 {
+		return i18n.New("err.config.auth_positive")
+	}
 	return nil
+}
+
+// LoopbackListen reports whether the Web UI listens on a loopback address
+// only (127.0.0.0/8, ::1 or localhost).
+func (s *System) LoopbackListen() bool {
+	host, _, err := net.SplitHostPort(s.Web.Listen)
+	if err != nil {
+		return false
+	}
+	if host == "localhost" {
+		return true
+	}
+	a, err := netip.ParseAddr(host)
+	return err == nil && a.Unmap().IsLoopback()
+}
+
+// UseTLS reports whether the Web UI is served over HTTPS.
+func (s *System) UseTLS() bool {
+	if s.Web.TLSCert != "" {
+		return true
+	}
+	if s.Web.TLS != nil {
+		return *s.Web.TLS
+	}
+	return !s.LoopbackListen()
 }
 
 // TxWorkers returns the number of probe transmit workers (queues).

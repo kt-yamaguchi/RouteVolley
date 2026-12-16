@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/kt-yamaguchi/routevolley/internal/audit"
+	"github.com/kt-yamaguchi/routevolley/internal/auth"
 	"github.com/kt-yamaguchi/routevolley/internal/config"
 	"github.com/kt-yamaguchi/routevolley/internal/engine"
 	"github.com/kt-yamaguchi/routevolley/internal/i18n"
@@ -26,14 +28,24 @@ import (
 
 // Server bundles the HTTP handlers.
 type Server struct {
-	eng *engine.Engine
-	st  *store.Store
-	ui  fs.FS
+	eng         *engine.Engine
+	st          *store.Store
+	ui          fs.FS
+	auth        *auth.Service
+	audit       *audit.Log
+	idleMinutes int
+}
+
+// Options are the security settings of the server.
+type Options struct {
+	Auth        *auth.Service // nil: no login (auth.disabled, loopback only)
+	Audit       *audit.Log    // nil: no operation log
+	IdleMinutes int           // session idle timeout, shown to the Web UI
 }
 
 // New creates the API server. ui is the static Web UI file system.
-func New(eng *engine.Engine, st *store.Store, ui fs.FS) *Server {
-	return &Server{eng: eng, st: st, ui: ui}
+func New(eng *engine.Engine, st *store.Store, ui fs.FS, opt Options) *Server {
+	return &Server{eng: eng, st: st, ui: ui, auth: opt.Auth, audit: opt.Audit, idleMinutes: opt.IdleMinutes}
 }
 
 // Handler returns the HTTP handler.
@@ -66,18 +78,38 @@ func (s *Server) Handler() http.Handler {
 	m.HandleFunc("GET /api/inject/status", s.injectStatus)
 	m.HandleFunc("GET /api/ws", s.ws)
 	m.HandleFunc("GET /api/i18n/{lang}", s.catalog)
+	m.HandleFunc("POST /api/auth/login", s.login)
+	m.HandleFunc("POST /api/auth/logout", s.logout)
+	m.HandleFunc("GET /api/auth/me", s.getMe)
+	m.HandleFunc("PUT /api/auth/password", s.changePassword)
+	m.HandleFunc("GET /api/auth/tokens", s.listTokens)
+	m.HandleFunc("POST /api/auth/tokens", s.createToken)
+	m.HandleFunc("DELETE /api/auth/tokens/{id}", s.deleteToken)
+	m.HandleFunc("GET /api/users", s.listUsers)
+	m.HandleFunc("POST /api/users", s.addUser)
+	m.HandleFunc("PUT /api/users/{name}", s.updateUser)
+	m.HandleFunc("DELETE /api/users/{name}", s.deleteUser)
+	m.HandleFunc("GET /api/audit", s.getAudit)
 	m.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, r, http.StatusNotFound, i18n.New("err.api.not_found"))
 	})
 	if s.ui != nil {
 		m.Handle("/", http.FileServerFS(s.ui))
 	}
-	return logRequests(m)
+	return securityHeaders(s.authenticate(m))
 }
 
-func logRequests(h http.Handler) http.Handler {
+func securityHeaders(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Referrer-Policy", "same-origin")
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			w.Header().Set("Cache-Control", "no-store")
+		}
+		if r.TLS != nil {
+			w.Header().Set("Strict-Transport-Security", "max-age=31536000")
+		}
 		h.ServeHTTP(w, r)
 	})
 }
@@ -193,7 +225,9 @@ func (s *Server) putConfig(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, r, http.StatusBadRequest, err)
 		return
 	}
-	if err := s.st.SaveCurrent(c); err != nil {
+	err = s.st.SaveCurrent(c)
+	s.record(r, audit.OpConfigSave, "", err)
+	if err != nil {
 		writeErr(w, r, http.StatusInternalServerError, err)
 		return
 	}
@@ -252,7 +286,9 @@ func (s *Server) saveProfile(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, r, http.StatusBadRequest, err)
 		return
 	}
-	if err := s.st.SaveProfile(strings.TrimSpace(req.Name), c); err != nil {
+	err = s.st.SaveProfile(strings.TrimSpace(req.Name), c)
+	s.record(r, audit.OpProfileSave, truncate(strings.TrimSpace(req.Name), 128), err)
+	if err != nil {
 		writeErr(w, r, http.StatusBadRequest, err)
 		return
 	}
@@ -260,7 +296,9 @@ func (s *Server) saveProfile(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) deleteProfile(w http.ResponseWriter, r *http.Request) {
-	if err := s.st.DeleteProfile(r.PathValue("name")); err != nil {
+	err := s.st.DeleteProfile(r.PathValue("name"))
+	s.record(r, audit.OpProfileDelete, truncate(r.PathValue("name"), 128), err)
+	if err != nil {
 		writeErr(w, r, http.StatusNotFound, err)
 		return
 	}
@@ -288,13 +326,15 @@ func (s *Server) startTest(w http.ResponseWriter, r *http.Request) {
 		explicit = true
 	}
 	if _, err := checkCfg(c); err != nil {
+		s.record(r, audit.OpTestStart, "", err)
 		writeErr(w, r, http.StatusBadRequest, err)
 		return
 	}
 	if explicit {
 		_ = s.st.SaveCurrent(c) // only a configuration that passed validation
 	}
-	id, err := s.eng.Start(*c)
+	id, err := s.eng.Start(*c, from(r).actor())
+	s.record(r, audit.OpTestStart, id, err)
 	if err != nil {
 		code := http.StatusBadRequest
 		if errors.Is(err, engine.ErrBusy) || errors.Is(err, engine.ErrInjectRunning) {
@@ -306,12 +346,26 @@ func (s *Server) startTest(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, map[string]string{"id": id})
 }
 
+// stopTest aborts the running test. A test started by another user is
+// aborted only with ?force=1 (the Web UI asks first); otherwise the answer
+// is 409 with who started it.
 func (s *Server) stopTest(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if id == "current" {
 		id = ""
 	}
-	if err := s.eng.Stop(id); err != nil {
+	p := from(r)
+	if by := s.eng.StartedBy(); by != nil && !s.mayStop(r, by) {
+		writeJSON(w, http.StatusConflict, otherStarter(r, "err.api.started_by_other", by))
+		return
+	}
+	target := id
+	if target == "" {
+		target = s.eng.Status().Progress.TestID
+	}
+	err := s.eng.Stop(id, p.actor())
+	s.record(r, audit.OpTestStop, target, err)
+	if err != nil {
 		writeErr(w, r, http.StatusConflict, err)
 		return
 	}
@@ -354,7 +408,9 @@ func (s *Server) deleteTest(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.meta(w, r); !ok {
 		return
 	}
-	if err := s.st.Delete(id); err != nil {
+	err := s.st.Delete(id)
+	s.record(r, audit.OpResultDelete, id, err)
+	if err != nil {
 		writeErr(w, r, http.StatusInternalServerError, err)
 		return
 	}
@@ -518,10 +574,22 @@ func (s *Server) export(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// wsUnauthorized closes a WebSocket whose session or token is no longer
+// valid; the Web UI then shows the login page.
+const wsUnauthorized websocket.StatusCode = 4001
+
 // ws pushes engine messages (status, progress, events) to the browser. The
 // client never sends data; CloseRead answers pings and notices the close.
-// websocket.Accept rejects cross-origin requests by default.
+// websocket.Accept rejects cross-origin requests by default. The connection
+// is closed as soon as its session ends (logout, password change, account
+// disabled) and when a periodic check finds it no longer valid (idle
+// timeout, expiry).
 func (s *Server) ws(w http.ResponseWriter, r *http.Request) {
+	p := from(r)
+	var ended <-chan struct{}
+	if p.session != nil {
+		ended = p.session.Done()
+	}
 	c, err := websocket.Accept(w, r, nil)
 	if err != nil {
 		return
@@ -541,10 +609,20 @@ func (s *Server) ws(w http.ResponseWriter, r *http.Request) {
 	}
 	ping := time.NewTicker(30 * time.Second)
 	defer ping.Stop()
+	check := time.NewTicker(5 * time.Second)
+	defer check.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-ended:
+			c.Close(wsUnauthorized, "session ended")
+			return
+		case <-check.C:
+			if !s.stillValid(p) {
+				c.Close(wsUnauthorized, "session ended")
+				return
+			}
 		case m, ok := <-ch:
 			if !ok {
 				c.Close(websocket.StatusGoingAway, "")

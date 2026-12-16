@@ -25,17 +25,23 @@ grep -qx CLAUDE.local.md .git/info/exclude || echo CLAUDE.local.md >> .git/info/
 - 性能目標: 200万パケット/秒を取りこぼしなく送受信（10GbE、AF_XDPゼロコピー）
 - 開発フェーズ: 1 AF_XDP性能検証 / 2 BGP / 3 試験エンジン / 4 Web画面とAPI / 5 実機検証と拡張機能（F-13〜F-17）
 - 17章: 経路印加（F-18）。ポートAのBGPだけで経路を広報し、停止まで維持する（トラフィック・計測・保存なし、収束試験とは排他）
-- 初版の範囲外: 拡張機能 F-13〜F-17（取り消し収束、フルルート模擬、MRT、広報レート制御、自動繰り返し）、Webログイン認証、PDF出力
+- 初版の範囲外: 拡張機能 F-13〜F-17（取り消し収束、フルルート模擬、MRT、広報レート制御、自動繰り返し）、Webログイン認証（後に F-19 として実装）、PDF出力
 - 動作OSは Ubuntu 24.04。接続は eBGP のみ（iBGP不要）
 - 仕様に曖昧な点があれば実装前に質問する。設計書と異なる実装にした場合は理由を README「設計書との差分」に記録する
 
-## 現状（2026-12-11 時点）
+## 現状（2026-12-12 時点）
 
 - フェーズ1〜4を実装済み。フェーズ5（実機検証）は、実機DUT（1GbE）で100万経路までの試験が済んだ（2026-12-11。詳細は README「開発環境で確認したこと」の「実機DUTで確認したこと」）
 - 経路印加（F-18）を実装済み（2026-12-11、PR #8 で main にマージ）。開発時の確認は README「開発環境で確認したこと」。
   ユーザーと決めたこと: インターネット分布の配置は「空いている最も低い境界に置き、隙間を後の経路で埋める」（バディ方式。設計書の「前の次」だと空間が足りない。README の差分表）、
   広報中の停止はメッセージ境界で打ち切ってから設定した全経路に停止時の動作、2セッションの片方が切れたら残りにも停止時の動作をして停止中へ。
   IPv4 経路長の分布表は元の仕様の表（APNIC）のままにする（ユーザーが別の表を示したが、2026-12-11 に今のままでよいと決めた）
+- ログイン認証（F-19）を `feature/auth` に実装（2026-12-12、未マージ。PR はユーザーの確認後に作る）。ローカルアカウント（管理者・利用者の2ロール）、サーバ側セッション、
+  API トークン、操作ログ、HTTPS（未指定なら自己署名証明書を作る）、試験の開始者・中止者の記録。macOS で `go vet` / `go test` / `make web` と、
+  HTTPS の serve・CLI・Chrome（英語・日本語）での画面操作を確認した。検証機（fakedut）での確認は未実施（README のチェックリスト「Login and accounts (F-19)」）。
+  ユーザーと決めたこと: 初期パスワードは管理者が決め、管理者が作成・リセットしたアカウントは初回ログインで変更を強制する。最後の管理者は無効化・削除・降格できない
+  （「有効で期限なしの管理者」を数える）。他人が開始した試験・経路印加も確認のうえ中止できる。経路印加の操作は操作ログに記録しない。
+  依存に golang.org/x/crypto（argon2id）と golang.org/x/term（CLI のパスワード入力）を追加した
 - 開発環境: macOS（arm64）。Mac mini（Go 1.27、Node.js 26、Google Chrome あり）と MacBook（2026-12-11 に Homebrew で Go 1.27・Node.js 26 を入れた。Google Chrome あり）。goimports は入っていない。Docker・Linux VM は無い
 - 検証機: 下の「検証機」の節を参照
 - 初版は Go標準ライブラリのみで実装した（当時の環境でモジュール・npmを取得できなかったため）。
@@ -44,7 +50,8 @@ grep -qx CLAUDE.local.md .git/info/exclude || echo CLAUDE.local.md >> .git/info/
   - 残した: AF_XDP 本体（slavc/xdp は機能不足）、結果一覧の meta.json 走査（SQLiteはF-17で件数が増えるときに再検討）、Web画面のフレームワークなし（Reactは画面が増えるときに再検討）
 - **Git の状態**: PR #1（ライブラリ差し替え）、PR #2（README 更新・ライセンス同梱・英語版 README）、PR #3（事前チェックで停止したときの終了メッセージ）、
   PR #4（検証機での確認結果）、PR #5（英語・日本語の2言語対応）、PR #7（CLAUDE.md）、PR #8（経路印加 F-18）、PR #10（CLAUDE.local.md）、
-  PR #11（ixgbe でのゼロコピー送信の修正）は main にマージ済み。検証機の `~/RouteVolley` は PR #11 と同じコードでビルド済み（2026-12-11）
+  PR #11（ixgbe でのゼロコピー送信の修正）は main にマージ済み。検証機の `~/RouteVolley` は PR #11 と同じコードでビルド済み（2026-12-11）。
+  `feature/auth`（F-19）はコミット済み・未 push（2026-12-12）
 - macOS でも `go vet` / `go test` が通る（probe の Linux 専用部分はビルドタグで分け、他OSでは `probe_other.go` のスタブがエラーを返す。fakedut は Linux 専用）
 - 確認済み（2026-12-11、検証機。詳細は README「開発環境で確認したこと」）: `go vet` / `go test`、cilium/ebpf 版XDPプログラム（`XDPFilter`）、lo での AF_XDP（`Loopback`）、
   fakedut 相手の IPv4 5万＋IPv6 5万経路の試験と V-05（`-default`）・V-06（`-reject`）、`testenv/setup.sh`（FRR 8.4.4）で V-03（5万＋5万）と取り消し、FRR 相手の10回連続実行（V-07）
@@ -60,15 +67,19 @@ grep -qx CLAUDE.local.md .git/info/exclude || echo CLAUDE.local.md >> .git/info/
 1. 10GbE で接続できるようになったら: `probe-bench` で IPv4/IPv6 200万パケット/秒×60秒（フェーズ1の完了条件、V-01）、200万経路（V-02）、実機ルータで V-05・V-06・V-08。
    現在の構成は 1GbE のみ（ユーザーの指示で最大100万経路）
 2. 見つかった不具合の修正（特にマルチキューRSS、ゼロコピー周り）
-3. 拡張機能 F-13〜F-17（優先度はユーザーが決める）、Webログイン認証
+3. 拡張機能 F-13〜F-17（優先度はユーザーが決める）
+4. ログイン認証（F-19）: 検証機で fakedut 相手に英語・日本語で確認（CLI で管理者作成 → ログイン → 期限付きアカウントの失効 → 別の利用者が開始した試験を警告を見て中止 →
+   結果に開始者・中止者 → 操作ログ）。確認後に PR（ユーザーの確認を取ってから）。検証機の実際の待ち受けアドレス・証明書の置き場所を CLAUDE.local.md に書く
 
 ## 検証機
 
 - SSH の接続名 `bgptester`（ユーザーの `~/.ssh/config` に登録済み）。Ubuntu 24.04.5、カーネル 6.8、Xeon Silver 4110 ×2（32コア、NUMA 2ノード）、メモリ 256GB
 - ポートA = `enp59s0f0`、ポートB = `enp59s0f1`（Intel X550、ixgbe、10GBASE-T、32キュー、NUMA node0 → 偶数コアを使う）。2026-12-11 から実機DUTに 1GbE で接続（アドレス・AS・設定ファイルは CLAUDE.local.md）
-- 管理用は `eno1`。**管理用インターフェースにはXDP・設定変更をしない。** Web画面は認証がないので `0.0.0.0` で待ち受けない。
+- 管理用は `eno1`。**管理用インターフェースにはXDP・設定変更をしない。** Web画面は `0.0.0.0` で待ち受けない（F-19 でログイン・HTTPS が付いても同じ）。
   Webコンソールは内部NW側のインターフェースのアドレスだけで待ち受けて常時動かしている（アドレス・設定ファイル・起動手順は CLAUDE.local.md）。
-  testenv の設定（`127.0.0.1`）で起動したときは、Mac から `ssh -N -L 8080:127.0.0.1:8080 bgptester` で見る
+  testenv の設定（`127.0.0.1`）で起動したときは、Mac から `ssh -N -L 8080:127.0.0.1:8080 bgptester` で見る（F-19 以降は HTTP のままだがログインが要る）。
+  F-19 のコードにすると、ループバック以外で待ち受ける設定は自動で HTTPS（`<data_dir>/tls/` の自己署名証明書）になり、アカウントが無いうちは画面に作成手順だけが出る。
+  先に `sudo bin/routevolley user add -admin -c <設定> <名前>` で管理者を作る
 - Go は公式版を `/usr/local/go`（`/etc/profile.d/go.sh` で PATH を追加）。sudo で go test するときは `sudo env PATH=$PATH GOCACHE=$HOME/.cache/go-build GOMODCACHE=$HOME/go/pkg/mod go test ...`
 - コードは Mac のクローンから `rsync -az --delete --exclude bin --exclude web/node_modules --exclude CLAUDE.local.md ./ bgptester:RouteVolley/` で `~/RouteVolley` に送る（検証機は git clone していない）
 - 試験結果は実機用の設定では `/var/lib/routevolley`、testenv の設定では `/tmp/routevolley-data`。FRR は 2026-12-11 にユーザーの指示でパッケージごと削除した。`testenv/setup.sh` を使うときは `apt install frr` から
@@ -76,7 +87,7 @@ grep -qx CLAUDE.local.md .git/info/exclude || echo CLAUDE.local.md >> .git/info/
 ## 構成
 
 ```
-cmd/routevolley/    serve（Web＋エンジン）/ run（CLI試験）/ inject（CLI経路印加）/ version
+cmd/routevolley/    serve（Web＋エンジン、HTTPS）/ run（CLI試験）/ inject（CLI経路印加）/ user（アカウント管理、user.go）/ version
 cmd/probe-bench/    フェーズ1の性能検証ツール
 internal/bgp/       BGPスピーカー。msg.go（OPEN等）、update.go（UPDATE事前組み立て、COMMUNITY・LARGE_COMMUNITY・AS4_PATH）、session.go（FSM、keepalive、WriteStream / 中断できる WriteStreamContext）
 internal/routegen/  経路ブロック → プレフィックス表（ID = 添字）、プローブアドレス、重なり検証。
@@ -86,7 +97,12 @@ internal/probe/     packet.go（フレームテンプレート、チェックサ
                     afpacket.go（フォールバック）、neigh.go（ARP/ND解決）、driver.go（TxQueue/RxQueue の抽象化）
 internal/engine/    engine.go（状態・進捗配信・購読）、run.go（6状態の試験シーケンス）、inject.go（経路印加の状態機械。試験とは e.mu で排他）
 internal/store/     結果ディレクトリ、Analyze（指標・累積曲線）、CSV出力、プロファイル
-internal/api/       REST（Go 1.22 の ServeMux パターン）、WebSocket は coder/websocket（別オリジンは拒否）
+internal/api/       REST（Go 1.22 の ServeMux パターン）、WebSocket は coder/websocket（別オリジンは拒否）、
+                    auth.go（認証ミドルウェア、ログイン・トークン・アカウント・操作ログの API、他人の試験の中止確認）
+internal/auth/      ローカルアカウント（users.json、flock＋一時ファイルの rename）、argon2id（hash.go）、Authenticator インタフェース、
+                    Service（ログイン・ロックアウト・最後の管理者の保護）、session.go（メモリ上のセッション、epoch で無効化）、token.go（API トークン）
+internal/audit/     操作ログ（<data_dir>/audit/ の月ごとの JSON Lines、保持日数で削除）。操作の種類は ui.audit.op.* のメッセージID
+internal/webtls/    HTTPS の証明書（指定ファイル、または <data_dir>/tls/ の自己署名証明書の作成・再利用、フィンガープリント）
 internal/config/    システム設定（go.yaml.in/yaml/v3、未知のキーはエラー）、試験設定と検証（Resolve）、inject.go（経路印加設定）
 internal/i18n/      メッセージカタログ（locales/en.json・ja.json、go:embed）、Message（ID＋引数）、i18n.New のエラー、Accept-Language・-lang の解釈
 web/                src（TypeScript、フレームワークなし、グラフは ECharts）、static（index.html, style.css）、dist（esbuild で1ファイルにまとめたもの、コミット対象、go:embed）
@@ -103,10 +119,11 @@ cd web && npm ci        # 初回のみ（TypeScript, esbuild, ECharts。node_mod
 make web                # web/src や web/static、依存ライブラリを変えたら必須（dist/THIRD_PARTY_LICENSES.txt も作り直す）。web/dist もコミットする
 sudo RV_LO_TEST=afxdp go test ./internal/probe -run Loopback -v   # lo で AF_XDP 受信の確認（root）
 sudo bin/fakedut -rate 20000 &  sudo bin/routevolley run -c testenv/fakedut/config.yaml -t <試験設定.json>
+sudo bin/routevolley user add -admin -c <設定> <名前>   # 最初の管理者（ほかに user passwd / list / disable / enable）
 ```
 
 macOS で Web画面を確認する方法: `go build -o <一時ディレクトリ>/routevolley ./cmd/routevolley` して、ポートを `lo0` / `en0`、`data_dir` を一時ディレクトリにした
-システム設定で `serve` する（試験は実行できないが、画面・API・WebSocket・結果の閲覧は動く）。結果画面を見るには、`store.Analyze` / `SaveMeta` / `SaveCurve` で
+システム設定で `serve` する（試験は実行できないが、画面・API・WebSocket・結果の閲覧は動く。先に同じ設定で `user add -admin` して、ログインする）。結果画面を見るには、`store.Analyze` / `SaveMeta` / `SaveCurve` で
 サンプル結果を書く使い捨てのプログラムを作る（リポジトリには置いていない）。スクリーンショットや操作の確認は、一時ディレクトリに `playwright-core` を入れて
 `/Applications/Google Chrome.app` を `executablePath` に指定して使う（ブラウザのダウンロードは不要）。
 
@@ -127,6 +144,10 @@ macOS で Web画面を確認する方法: `go build -o <一時ディレクトリ
 - 依存ライブラリの追加・差し替えはユーザーと相談して決める。バイナリは CGO なしの静的バイナリを保つ（SQLite を入れるなら modernc.org/sqlite のような純Go実装）。
   依存を変えたら `make web` で `web/dist/THIRD_PARTY_LICENSES.txt` を作り直し、README のライセンス表も更新する
 - コミット・push・PR作成はユーザーに頼まれたときだけ。main に直接コミットせずブランチを切る。PR のマージはユーザーが行う
+- 認証の判定は `internal/api/auth.go` の `authenticate` ミドルウェア1か所で行う。ログイン不要は `/api/` 以外（画面・静的ファイル）、`/api/i18n/{lang}`、`POST /api/auth/login` だけ（`isPublic`）。管理者専用（`adminOnly`）と初回のパスワード変更前に許す API（`allowedBeforeChange`）も同じ場所で判定する。
+  ハンドラごとに認証を書かない。新しい API を足したら auth_test.go の未ログイン 401 の確認に入れる
+- 操作ログに残す操作は仕様の一覧どおり。**経路印加の操作は記録しない**（`TestInjectNotAudited`）。操作の種類は `ui.audit.op.*`、失敗理由は `ui.audit.why.*` のメッセージID
+- 開始者・中止者（`store.Actor`: user・name・ip・via）は meta.json に omitempty で持つ。無い古い結果も表示できるようにしておく
 - Web画面のデザイン: 落ち着いた業務ツール。ページ #edf0f3、文字 #1c2633、IPv4/全体 #1e5aa8、IPv6 #0e8173、警告 #a86a12、エラー #b42318。フォントは `<html lang>` に合わせる（英語は欧文優先、日本語は日本語システムフォント。`:lang()` で切り替え）、数字は等幅。目立たせるのは実行画面の累積グラフだけ
 
 ## ハマりどころ
@@ -155,3 +176,12 @@ macOS で Web画面を確認する方法: `go build -o <一時ディレクトリ
 - i18n のテストは、既知の接頭辞（`state.`、`err.`、`ui.` など）で始まる `a.b` 形の文字列リテラルをメッセージIDとみなす。新しい接頭辞（例: `inject.`）を作ると `inject.json` のようなファイル名までIDと誤認されるので、既存の接頭辞の下に置く（経路印加は `state.inject.*`、`ui.inj.*`、`cli.inject.*`）
 - BGPのハンドシェイク（OPEN待ち）は context.AfterFunc で接続の期限を切って中断する。これが無いと、TCPは受け付けるが OPEN を返さない相手で停止が最長60秒待たされる
 - macOS では一般ユーザーが179番ポートで待ち受けできない。経路印加の running 状態を画面で確かめるには検証機（fakedut）を使う。エンジンのテストは `injectHooks` で相手のポートを差し替えている
+- golang.org/x/crypto は v0.55.0 に固定（以降は go 1.26 を要求する。go.mod の go 1.25 を保つため）。x/term は v0.45.0
+- argon2id は重い（パスワード m=64MiB, t=3, p=4）。同時計算は2つまで。テストは各パッケージの TestMain でパラメータを下げている（消すとテストが極端に遅くなる）
+- セッションの Cookie の Secure は HTTPS のときだけ付ける（ループバックの HTTP で Secure を付けると Safari が Cookie を送らない）
+- Cookie で認証した POST/PUT/DELETE は Origin ヘッダがこのサイトと一致しないと（無い場合も）403。スクリプトからは Cookie ではなく API トークン（`Authorization: Bearer`）を使う。
+  Bearer のときは Origin を見ない
+- セッションはメモリ上だけ（serve を再起動すると全員ログアウト）。無効化はアカウントの epoch で行い、WebSocket はセッションが切れると close コード 4001 で閉じる（画面はログインへ戻る）
+- Web画面の定期取得（状態の確認など）は `X-RV-Background` を付け、無操作タイムアウトを延ばさない。`X-RV-Client: web` は認証なし（`auth.disabled`）のときの web/api の区別用
+- users.json と操作ログは CLI（`user`・`run`）と serve が同時に書くので flock で排他する。serve は users.json の mtime・サイズが変わったら読み直す
+- i18n のテストのため、メッセージIDは文字列リテラルで書く（`"ui.role." + role` のような組み立ては不可。`roleMsg()`、`VIAS` のようなリテラルの対応表にする）
