@@ -560,13 +560,17 @@ function linkTag(l: Link): string {
   return l.oper === "up" ? '<span class="tag ok">up</span>' : `<span class="tag warn">${esc(l.oper)}</span>`;
 }
 
-function addrList(l: Link | null | undefined, v6: boolean): string {
+// addrList lists the addresses of one family (v6 null: both families).
+// "none" is shown when there is nothing but link-local addresses.
+function addrList(l: Link | null | undefined, v6: boolean | null): string {
   if (!l) return "—";
-  const xs = l.addrs.filter((a) => a.prefix.includes(":") === v6);
-  if (xs.length === 0) return `<span class="muted">${esc(t("ui.ports.none"))}</span>`;
-  return xs.map((a) => {
+  const xs = l.addrs.filter((a) => v6 === null || a.prefix.includes(":") === v6);
+  const none = `<div class="muted">${esc(t("ui.ports.none"))}</div>`;
+  if (xs.length === 0) return none;
+  const lead = xs.every((a) => a.prefix.toLowerCase().startsWith("fe80:")) ? none : "";
+  return lead + xs.map((a) => {
     const ll = a.prefix.toLowerCase().startsWith("fe80:");
-    return `<div class="nowrap${ll ? " small muted" : ""}">${esc(a.prefix)}${ll ? ` (${esc(t("ui.ports.link_local"))})` : !a.permanent ? ` <span class="small muted">(${esc(t("ui.ports.dynamic"))})</span>` : ""}</div>`;
+    return `<div class="${ll ? "small muted" : "nowrap"}">${esc(a.prefix)}${ll ? ` (${esc(t("ui.ports.link_local"))})` : !a.permanent ? ` <span class="small muted">(${esc(t("ui.ports.dynamic"))})</span>` : ""}</div>`;
   }).join("");
 }
 
@@ -626,13 +630,13 @@ async function portsView(): Promise<Cleanup> {
         </form>
         <div class="actions" style="margin:.6rem 0 1rem"><button class="primary" data-apply="${p.port}" ${busy() ? "disabled" : ""}>${esc(t("ui.ports.apply"))}</button></div>
         <h3>${esc(t("ui.ports.state"))}</h3>
-        <div class="scroll-x"><table class="kv">
+        <div class="scroll-x"><table class="kv ports-state">
           <tr><th></th><th>${esc(t("ui.ports.saved"))}</th><th>${esc(t("ui.ports.actual"))}</th></tr>
           <tr><th>VLAN</th><td>${p.settings.vlan ? esc(String(p.settings.vlan)) : none}</td>
             <td>${!s.supported ? "—" : p.settings.vlan ? (p.vlan_link ? `${esc(p.vlan_link.name)} ${linkTag(p.vlan_link)}` : `<span class="tag err">${esc(t("ui.dash.missing"))}</span>`) : none}</td></tr>
           <tr><th>IPv4</th><td>${p.settings.ipv4 ? esc(p.settings.ipv4) : none}</td><td>${s.supported ? addrList(l3, false) : "—"}</td></tr>
           <tr><th>IPv6</th><td>${p.settings.ipv6 ? esc(p.settings.ipv6) : none}</td><td>${s.supported ? addrList(l3, true) : "—"}</td></tr>
-          ${p.settings.vlan && phys ? `<tr><th>${esc(t("ui.ports.phys_addrs", { ifname: phys.name }))}</th><td>${none}</td><td>${addrList(phys, false)}${addrList(phys, true)}</td></tr>` : ""}
+          ${p.settings.vlan && phys ? `<tr><th>${esc(t("ui.ports.phys_addrs", { ifname: phys.name }))}</th><td>${none}</td><td>${addrList(phys, null)}</td></tr>` : ""}
           <tr><th>${esc(t("ui.dash.link"))}</th><td></td><td>${!s.supported ? "—" : phys ? linkTag(phys) : `<span class="tag err">${esc(t("ui.dash.missing"))}</span>`}</td></tr>
           <tr><th>${esc(t("ui.dash.speed"))}</th><td></td><td>${esc(phys?.speed || "—")}</td></tr>
           <tr><th>MAC</th><td></td><td class="small">${esc(phys?.mac || "—")}</td></tr>
