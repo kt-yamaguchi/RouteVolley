@@ -30,9 +30,9 @@ grep -qx CLAUDE.local.md .git/info/exclude || echo CLAUDE.local.md >> .git/info/
 - 動作OSは Ubuntu 24.04。接続は eBGP のみ（iBGP不要）
 - 仕様に曖昧な点があれば実装前に質問する。設計書と異なる実装にした場合は理由を README「設計書との差分」に記録する
 
-## 現状（2026-12-12 時点）
+## 現状（2026-12-18 時点）
 
-- ポート設定（F-20）を `feature/port-settings`（`feature/auth` から分岐）に実装（2026-12-12、未 push。PR はユーザーの確認後。PR の base を feature/auth にするか main にするかも確認する）。
+- ポート設定（F-20）を実装済み（PR #14 で main にマージ、2026-12-17）。
   macOS で `go vet`（Linux 向けも）/ `go test` / `make web`、CLI と Chrome（英語・日本語）での画面を確認した。
   2026-12-17 に2台目の検証機（Ubuntu 22.04.5、カーネル 5.15。接続名などは CLAUDE.local.md）で fakedut と veth だけを使って確認した（README「開発環境で確認したこと」）。
   bgptester（Ubuntu 24.04、カーネル 6.8）と実ポートでの VLAN は未確認。デフォルトルートのあるポートでの起動拒否と、再起動後の反映も未確認。
@@ -45,9 +45,10 @@ grep -qx CLAUDE.local.md .git/info/exclude || echo CLAUDE.local.md >> .git/info/
   ユーザーと決めたこと: インターネット分布の配置は「空いている最も低い境界に置き、隙間を後の経路で埋める」（バディ方式。設計書の「前の次」だと空間が足りない。README の差分表）、
   広報中の停止はメッセージ境界で打ち切ってから設定した全経路に停止時の動作、2セッションの片方が切れたら残りにも停止時の動作をして停止中へ。
   IPv4 経路長の分布表は元の仕様の表（APNIC）のままにする（ユーザーが別の表を示したが、2026-12-11 に今のままでよいと決めた）
-- ログイン認証（F-19）を `feature/auth` に実装（2026-12-12、未マージ。PR はユーザーの確認後に作る）。ローカルアカウント（管理者・利用者の2ロール）、サーバ側セッション、
+- ログイン認証（F-19）を実装済み（PR #13 で main にマージ、2026-12-17）。ローカルアカウント（管理者・利用者の2ロール）、サーバ側セッション、
   API トークン、操作ログ、HTTPS（未指定なら自己署名証明書を作る）、試験の開始者・中止者の記録。macOS で `go vet` / `go test` / `make web` と、
-  HTTPS の serve・CLI・Chrome（英語・日本語）での画面操作を確認した。検証機（fakedut）での確認は未実施（README のチェックリスト「Login and accounts (F-19)」）。
+  HTTPS の serve・CLI・Chrome（英語・日本語）での画面操作を確認した。検証機でのチェックリストの確認は未実施（README のチェックリスト「Login and accounts (F-19)」。
+  2台目の検証機での F-20 の確認では、ログイン・試験の開始者の記録・操作ログが動くことだけは見ている）。
   ユーザーと決めたこと: 初期パスワードは管理者が決め、管理者が作成・リセットしたアカウントは初回ログインで変更を強制する。最後の管理者は無効化・削除・降格できない
   （「有効で期限なしの管理者」を数える）。他人が開始した試験・経路印加も確認のうえ中止できる。経路印加の操作は操作ログに記録しない。
   依存に golang.org/x/crypto（argon2id）と golang.org/x/term（CLI のパスワード入力）を追加した
@@ -59,8 +60,9 @@ grep -qx CLAUDE.local.md .git/info/exclude || echo CLAUDE.local.md >> .git/info/
   - 残した: AF_XDP 本体（slavc/xdp は機能不足）、結果一覧の meta.json 走査（SQLiteはF-17で件数が増えるときに再検討）、Web画面のフレームワークなし（Reactは画面が増えるときに再検討）
 - **Git の状態**: PR #1（ライブラリ差し替え）、PR #2（README 更新・ライセンス同梱・英語版 README）、PR #3（事前チェックで停止したときの終了メッセージ）、
   PR #4（検証機での確認結果）、PR #5（英語・日本語の2言語対応）、PR #7（CLAUDE.md）、PR #8（経路印加 F-18）、PR #10（CLAUDE.local.md）、
-  PR #11（ixgbe でのゼロコピー送信の修正）は main にマージ済み。検証機の `~/RouteVolley` は PR #11 と同じコードでビルド済み（2026-12-11）。
-  `feature/auth`（F-19）はコミット済み・未 push（2026-12-12）。`feature/port-settings`（F-20、feature/auth から分岐）もコミット済み・未 push
+  PR #11（ixgbe でのゼロコピー送信の修正）、PR #12（実機DUTでの確認結果）、PR #13（ログイン認証 F-19）、PR #14（ポート設定 F-20）は main にマージ済み。
+  bgptester の `~/RouteVolley` と常時動かしている Webコンソールは、まだ PR #11 と同じコード（2026-12-11）。新しい main にすると、HTTPS とログインが有効になり（先に管理者を作る）、
+  最初の起動で実ポートの今のアドレスから ports.json を作って以後はツールがアドレスを管理する。更新はユーザーと相談してから
 - macOS でも `go vet` / `go test` が通る（probe の Linux 専用部分はビルドタグで分け、他OSでは `probe_other.go` のスタブがエラーを返す。fakedut は Linux 専用）
 - 確認済み（2026-12-11、検証機。詳細は README「開発環境で確認したこと」）: `go vet` / `go test`、cilium/ebpf 版XDPプログラム（`XDPFilter`）、lo での AF_XDP（`Loopback`）、
   fakedut 相手の IPv4 5万＋IPv6 5万経路の試験と V-05（`-default`）・V-06（`-reject`）、`testenv/setup.sh`（FRR 8.4.4）で V-03（5万＋5万）と取り消し、FRR 相手の10回連続実行（V-07）
@@ -78,11 +80,12 @@ grep -qx CLAUDE.local.md .git/info/exclude || echo CLAUDE.local.md >> .git/info/
 2. 見つかった不具合の修正（特にマルチキューRSS、ゼロコピー周り）
 3. 拡張機能 F-13〜F-17（優先度はユーザーが決める）
 4. ログイン認証（F-19）: 検証機で fakedut 相手に英語・日本語で確認（CLI で管理者作成 → ログイン → 期限付きアカウントの失効 → 別の利用者が開始した試験を警告を見て中止 →
-   結果に開始者・中止者 → 操作ログ）。確認後に PR（ユーザーの確認を取ってから）。検証機の実際の待ち受けアドレス・証明書の置き場所を CLAUDE.local.md に書く
+   結果に開始者・中止者 → 操作ログ）。検証機の実際の待ち受けアドレス・証明書の置き場所を CLAUDE.local.md に書く
 5. ポート設定（F-20）: bgptester（Ubuntu 24.04）でも fakedut 相手に確認（README のチェックリスト。2台目の検証機では確認済み）。実ポートと同じアドレスを fakedut の veth に付けると重なりで拒否されるので、
    `fakedut -net-a 192.0.2.8/30 -net-b 198.51.100.8/30 -net-a6 2001:db8:1a::/64 -net-b6 2001:db8:1b::/64` のように別のサブネットにし、data_dir も実機用と分ける。
-   実ポート（enp59s0f0/f1）での VLAN の確認はユーザーと相談してから。確認後に PR（ユーザーの確認を取ってから）。
-   実機用の serve を F-20 のコードで起動し直すと、最初の起動で enp59s0f0/f1 の今のアドレスから ports.json を作る（以後はツールがアドレスを管理する）
+   実ポート（enp59s0f0/f1）での VLAN の確認はユーザーと相談してから。
+   実機用の serve を F-20 のコードで起動し直すと、最初の起動で enp59s0f0/f1 の今のアドレスから ports.json を作る（以後はツールがアドレスを管理する）。
+   未確認: デフォルトルートのあるポートでの起動拒否（単体テストのみ）、再起動後の反映
 
 ## 検証機
 
@@ -96,6 +99,8 @@ grep -qx CLAUDE.local.md .git/info/exclude || echo CLAUDE.local.md >> .git/info/
 - Go は公式版を `/usr/local/go`（`/etc/profile.d/go.sh` で PATH を追加）。sudo で go test するときは `sudo env PATH=$PATH GOCACHE=$HOME/.cache/go-build GOMODCACHE=$HOME/go/pkg/mod go test ...`
 - コードは Mac のクローンから `rsync -az --delete --exclude bin --exclude web/node_modules --exclude CLAUDE.local.md ./ bgptester:RouteVolley/` で `~/RouteVolley` に送る（検証機は git clone していない）
 - 試験結果は実機用の設定では `/var/lib/routevolley`、testenv の設定では `/tmp/routevolley-data`。FRR は 2026-12-11 にユーザーの指示でパッケージごと削除した。`testenv/setup.sh` を使うときは `apt install frr` から
+- 2台目の検証機（2026-12-17〜。Ubuntu 22.04.5、カーネル 5.15。設計書の動作OSではない）。接続名・アドレス・Go の置き場所などは CLAUDE.local.md。
+  物理ポート（Broadcom bnxt_en）は DUT 未接続。管理用インターフェースには触らない。make が無いので go build を直接実行する
 
 ## 構成
 
