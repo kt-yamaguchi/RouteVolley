@@ -47,8 +47,8 @@ grep -qx CLAUDE.local.md .git/info/exclude || echo CLAUDE.local.md >> .git/info/
   IPv4 経路長の分布表は元の仕様の表（APNIC）のままにする（ユーザーが別の表を示したが、2026-12-11 に今のままでよいと決めた）
 - ログイン認証（F-19）を実装済み（PR #13 で main にマージ、2026-12-17）。ローカルアカウント（管理者・利用者の2ロール）、サーバ側セッション、
   API トークン、操作ログ、HTTPS（未指定なら自己署名証明書を作る）、試験の開始者・中止者の記録。macOS で `go vet` / `go test` / `make web` と、
-  HTTPS の serve・CLI・Chrome（英語・日本語）での画面操作を確認した。検証機でのチェックリストの確認は未実施（README のチェックリスト「Login and accounts (F-19)」。
-  2台目の検証機での F-20 の確認では、ログイン・試験の開始者の記録・操作ログが動くことだけは見ている）。
+  HTTPS の serve・CLI・Chrome（英語・日本語）での画面操作を確認した。2026-12-18 に2台目の検証機で README のチェックリスト「Login and accounts (F-19)」を4項目とも確認した
+  （fakedut、HTTPS、SSH トンネル越しの Chrome。README「開発環境で確認したこと」）。このとき見つけた「中止した試験の詳細が context canceled になる」不具合を直した（engine の `settle`）。bgptester（Ubuntu 24.04）では未確認。
   ユーザーと決めたこと: 初期パスワードは管理者が決め、管理者が作成・リセットしたアカウントは初回ログインで変更を強制する。最後の管理者は無効化・削除・降格できない
   （「有効で期限なしの管理者」を数える）。他人が開始した試験・経路印加も確認のうえ中止できる。経路印加の操作は操作ログに記録しない。
   依存に golang.org/x/crypto（argon2id）と golang.org/x/term（CLI のパスワード入力）を追加した
@@ -79,8 +79,7 @@ grep -qx CLAUDE.local.md .git/info/exclude || echo CLAUDE.local.md >> .git/info/
    現在の構成は 1GbE のみ（ユーザーの指示で最大100万経路）
 2. 見つかった不具合の修正（特にマルチキューRSS、ゼロコピー周り）
 3. 拡張機能 F-13〜F-17（優先度はユーザーが決める）
-4. ログイン認証（F-19）: 検証機で fakedut 相手に英語・日本語で確認（CLI で管理者作成 → ログイン → 期限付きアカウントの失効 → 別の利用者が開始した試験を警告を見て中止 →
-   結果に開始者・中止者 → 操作ログ）。検証機の実際の待ち受けアドレス・証明書の置き場所を CLAUDE.local.md に書く
+4. ログイン認証（F-19）: bgptester を新しい main にするときに、実際の待ち受けアドレス・証明書の置き場所を CLAUDE.local.md に書く（チェックリストは2台目の検証機で確認済み）
 5. ポート設定（F-20）: bgptester（Ubuntu 24.04）でも fakedut 相手に確認（README のチェックリスト。2台目の検証機では確認済み）。実ポートと同じアドレスを fakedut の veth に付けると重なりで拒否されるので、
    `fakedut -net-a 192.0.2.8/30 -net-b 198.51.100.8/30 -net-a6 2001:db8:1a::/64 -net-b6 2001:db8:1b::/64` のように別のサブネットにし、data_dir も実機用と分ける。
    実ポート（enp59s0f0/f1）での VLAN の確認はユーザーと相談してから。

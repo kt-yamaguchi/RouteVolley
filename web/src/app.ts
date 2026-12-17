@@ -1377,7 +1377,7 @@ async function auditView(): Promise<Cleanup> {
     if (!r) return;
     $("#a-res").innerHTML = `${r.truncated ? `<div class="notice">${esc(t("ui.audit.truncated", { n: r.limit }))}</div>` : ""}
       ${r.records.length === 0 ? `<p class="muted">${esc(t("ui.audit.none"))}</p>` : `<p class="small muted">${esc(t("ui.audit.count", { n: r.records.length }))}</p>
-      <div class="scroll-x"><table><tr><th>${esc(t("ui.audit.at"))}</th><th>${esc(t("ui.audit.user"))}</th><th>${esc(t("ui.audit.ip"))}</th><th>${esc(t("ui.audit.via"))}</th>
+      <div class="scroll-x"><table class="audit"><tr><th>${esc(t("ui.audit.at"))}</th><th>${esc(t("ui.audit.user"))}</th><th>${esc(t("ui.audit.ip"))}</th><th>${esc(t("ui.audit.via"))}</th>
         <th>${esc(t("ui.audit.op"))}</th><th>${esc(t("ui.audit.target"))}</th><th>${esc(t("ui.audit.result"))}</th></tr>
       ${r.records.map((x: AuditRecord) => `<tr><td class="small nowrap">${dt(x.at)}</td><td class="nowrap">${esc(x.user || "—")}</td><td class="small">${esc(x.ip || "—")}</td><td class="small">${esc(viaLabel(x.via))}</td>
         <td>${esc(t(x.op))}</td><td class="small">${esc(x.target || "")}</td>

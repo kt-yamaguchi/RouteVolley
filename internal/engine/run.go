@@ -76,21 +76,7 @@ func (e *Engine) run(ctx context.Context, id string, cfg config.TestConfig, by *
 	r := &runState{e: e, cfg: cfg}
 	r.meta = &store.Meta{ID: id, TestID: newTestID(), Version: e.version, StartedAt: time.Now(), Config: cfg, StartedBy: by}
 	e.event("ev.test_start", "id", id, "test_id", strconv.FormatUint(uint64(r.meta.TestID), 10))
-	err := r.execute(ctx)
-	switch {
-	case err == nil:
-	case ctx.Err() != nil && r.meta.EndReason == "":
-		r.meta.EndReason = store.EndAborted
-		r.setDetail(i18n.M("msg.aborted"))
-	default:
-		var ee *endErr
-		if errors.As(err, &ee) {
-			r.meta.EndReason = ee.reason
-		} else if r.meta.EndReason == "" {
-			r.meta.EndReason = store.EndError
-		}
-		r.setDetail(i18n.Of(err))
-	}
+	r.settle(ctx, r.execute(ctx))
 	if r.meta.EndDetailMsg != nil {
 		d := *r.meta.EndDetailMsg
 		e.event("ev.end_reason", "reason", i18n.M("end."+r.meta.EndReason), "detail", d)
@@ -120,6 +106,26 @@ func (e *Engine) run(ctx context.Context, id string, cfg config.TestConfig, by *
 // setDetail sets the end detail of the result (English text and message).
 func (r *runState) setDetail(m i18n.Message) {
 	r.meta.EndDetail, r.meta.EndDetailMsg = m.String(), msgPtr(m)
+}
+
+// settle sets the end reason and detail from the error execute returned.
+// An abort keeps "aborted" as the detail: measure already recorded it and
+// returns ctx.Err(), whose text ("context canceled") must not replace it.
+func (r *runState) settle(ctx context.Context, err error) {
+	switch {
+	case err == nil:
+	case ctx.Err() != nil && (r.meta.EndReason == "" || r.meta.EndReason == store.EndAborted):
+		r.meta.EndReason = store.EndAborted
+		r.setDetail(i18n.M("msg.aborted"))
+	default:
+		var ee *endErr
+		if errors.As(err, &ee) {
+			r.meta.EndReason = ee.reason
+		} else if r.meta.EndReason == "" {
+			r.meta.EndReason = store.EndError
+		}
+		r.setDetail(i18n.Of(err))
+	}
 }
 
 func (r *runState) execute(ctx context.Context) error {
