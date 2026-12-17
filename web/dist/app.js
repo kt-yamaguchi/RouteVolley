@@ -366,7 +366,7 @@ var AD=Object.defineProperty;var DD=(t,e)=>{for(var r in e)AD(t,r,{get:e[r],enum
     </div><div class="actions" style="margin-top:.8rem"><button class="primary" type="submit">${b(x("ui.audit.show"))}</button></div></form></section>
     <section class="panel" id="a-res"><p class="muted">${b(x("ui.loading"))}</p></section>`;let i=H("#a-form"),n=o=>i.elements.namedItem(o).value,a=async()=>{yu={from:n("from"),to:n("to"),user:n("user").trim()};let o=await Ke(ce.audit(yu.from,yu.to,yu.user));o&&(H("#a-res").innerHTML=`${o.truncated?`<div class="notice">${b(x("ui.audit.truncated",{n:o.limit}))}</div>`:""}
       ${o.records.length===0?`<p class="muted">${b(x("ui.audit.none"))}</p>`:`<p class="small muted">${b(x("ui.audit.count",{n:o.records.length}))}</p>
-      <div class="scroll-x"><table><tr><th>${b(x("ui.audit.at"))}</th><th>${b(x("ui.audit.user"))}</th><th>${b(x("ui.audit.ip"))}</th><th>${b(x("ui.audit.via"))}</th>
+      <div class="scroll-x"><table class="audit"><tr><th>${b(x("ui.audit.at"))}</th><th>${b(x("ui.audit.user"))}</th><th>${b(x("ui.audit.ip"))}</th><th>${b(x("ui.audit.via"))}</th>
         <th>${b(x("ui.audit.op"))}</th><th>${b(x("ui.audit.target"))}</th><th>${b(x("ui.audit.result"))}</th></tr>
       ${o.records.map(s=>`<tr><td class="small nowrap">${bt(s.at)}</td><td class="nowrap">${b(s.user||"\u2014")}</td><td class="small">${b(s.ip||"\u2014")}</td><td class="small">${b(mD(s.via))}</td>
         <td>${b(x(s.op))}</td><td class="small">${b(s.target||"")}</td>

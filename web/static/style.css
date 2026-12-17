@@ -85,6 +85,8 @@ table { border-collapse: collapse; width: 100%; font-size: .9rem; }
 th, td { text-align: left; padding: .42rem .6rem; border-bottom: 1px solid var(--line-2); vertical-align: top; }
 th { font-weight: 600; color: var(--ink-2); background: #f6f8fa; }
 td.num, th.num { text-align: right; }
+/* column headings of list tables stay on one line (Japanese wraps between any two characters) */
+table.results thead th, table.audit th { white-space: nowrap; }
 .nowrap { white-space: nowrap; }
 .scroll-x { overflow-x: auto; }
 tr.sel td { background: var(--blue-soft); }

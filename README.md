@@ -638,6 +638,16 @@ Its physical ports were not used (not connected to a DUT); reading their state (
 - Route injection from the CLI uses port A's addresses (1,000 IPv4 + 1,000 IPv6 routes advertised and withdrawn)
 - The Web UI through an SSH tunnel, in English and Japanese: the actual state with VLAN subinterfaces and rx-vlan-offload, removing a VLAN from the page, and the result details with VLAN and rx-vlan-offload
 
+Checked for login and accounts on Linux (2026-12-18): the same second test machine, with fakedut and `serve` over HTTPS with the self-signed certificate, operated in Chrome through an SSH tunnel.
+
+- In English and Japanese: create the admin with `routevolley user add -admin`, log in, add a user and a temporary account in "Accounts" (the forced password change at the first login), start a test as one user, see who started it as the other user and abort it after the confirmation naming the starter. The result list and details show who started and who aborted the test
+- Expiry: after the temporary account's expiry was moved about a minute ahead through the API, its open page went back to the login page when the expiry passed; logging in again fails with "Incorrect user name or password", the operation log records the reason "Account expired", and "Accounts" shows the account as expired
+- The operation log has the records of these steps (accounts added from the CLI, port settings, logins, password changes, test start and abort, account changes, the failed login)
+- HTTPS: the SHA-256 fingerprint in the `serve` log is the same as the one from `openssl s_client` and the one of the certificate Chrome received. After a restart, the same certificate is used (same fingerprint, file unchanged) and everyone is logged out
+- `routevolley user disable` while `serve` runs: the user's open page went back to the login page within about 2 seconds, and the operation log records it as done from the CLI
+- A result without `started_by`, `stopped_by` and `ports` (as saved by earlier versions) is shown in the result list and details
+- This check found that an aborted test showed the Go error text "context canceled" as its end detail (result details, events) instead of "The test was aborted". Fixed: the detail recorded when the measurement is aborted is kept. Results saved before the fix keep the old text
+
 ## Items to verify on real hardware
 
 ### Phase 1 (AF_XDP performance)
@@ -678,10 +688,10 @@ Its physical ports were not used (not connected to a DUT); reading their state (
 
 ### Login and accounts (F-19)
 
-- [ ] On the test machine with fakedut, in English and Japanese: create the admin with the CLI → log in → create a temporary account and let it expire → start a test as another user, see the warning as the other user and abort it → the result shows who started and who aborted it → the operation log has these records
-- [ ] HTTPS with the self-signed certificate: the fingerprint logged at start matches the browser's; the same certificate is used after a restart
-- [ ] Disabling an account with `routevolley user disable` while `serve` runs logs the user out of the Web UI at once
-- [ ] Old results (without `started_by`) are shown as before
+- [x] On the test machine with fakedut, in English and Japanese: create the admin with the CLI → log in → create a temporary account and let it expire → start a test as another user, see the warning as the other user and abort it → the result shows who started and who aborted it → the operation log has these records (kernel 5.15; not yet on Ubuntu 24.04)
+- [x] HTTPS with the self-signed certificate: the fingerprint logged at start matches the browser's; the same certificate is used after a restart
+- [x] Disabling an account with `routevolley user disable` while `serve` runs logs the user out of the Web UI at once
+- [x] Old results (without `started_by`) are shown as before
 
 ### Port settings (F-20)
 
