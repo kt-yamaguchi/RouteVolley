@@ -89,8 +89,8 @@ grep -qx CLAUDE.local.md .git/info/exclude || echo CLAUDE.local.md >> .git/info/
 ## 検証機
 
 - SSH の接続名 `bgptester`（ユーザーの `~/.ssh/config` に登録済み）。Ubuntu 24.04.5、カーネル 6.8、Xeon Silver 4110 ×2（32コア、NUMA 2ノード）、メモリ 256GB
-- 試験用NICは 2026-12-18 時点で Intel X710（i40e、SFP+、4ポート: `enp59s0f0np0`〜`enp59s0f3np3`）。どのポートをポートA・Bにするかは未定（ユーザーと相談する）。
-  4ポートともアドレスなし・ダウン・XDPなし（RouteVolley が変えた設定は残っていない）。
+- 試験用NICは 2026-12-18 から Intel X710（i40e、SFP+、4ポート、NUMA node0 → 偶数コアを使う、各32キュー）。**ポートA = `enp59s0f0np0`、ポートB = `enp59s0f1np1`**
+  （ユーザーが指定）。`enp59s0f2np2`・`enp59s0f3np3` は使わない。2026-12-18 時点で4ポートともアドレスなし・ダウン・XDPなし（RouteVolley が変えた設定は残っていない）。
   それまでは Intel X550（ixgbe、`enp59s0f0`/`enp59s0f1`、NUMA node0）で、2026-12-11 に実機DUT（1GbE）で試験した。X550 向けの記述（PR #11 のゼロコピー修正など）は X710 では未確認
 - 管理用は `eno1`。**管理用インターフェースにはXDP・設定変更をしない。** Web画面は `0.0.0.0` で待ち受けない（F-19 でログイン・HTTPS が付いても同じ）。
   Webコンソールを動かすときは、内部NW側のインターフェースのアドレスだけで待ち受ける（アドレスは CLAUDE.local.md）。2026-12-18 時点では動かしていない。
