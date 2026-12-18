@@ -61,8 +61,8 @@ grep -qx CLAUDE.local.md .git/info/exclude || echo CLAUDE.local.md >> .git/info/
 - **Git の状態**: PR #1（ライブラリ差し替え）、PR #2（README 更新・ライセンス同梱・英語版 README）、PR #3（事前チェックで停止したときの終了メッセージ）、
   PR #4（検証機での確認結果）、PR #5（英語・日本語の2言語対応）、PR #7（CLAUDE.md）、PR #8（経路印加 F-18）、PR #10（CLAUDE.local.md）、
   PR #11（ixgbe でのゼロコピー送信の修正）、PR #12（実機DUTでの確認結果）、PR #13（ログイン認証 F-19）、PR #14（ポート設定 F-20）は main にマージ済み。
-  bgptester の `~/RouteVolley` と常時動かしている Webコンソールは、まだ PR #11 と同じコード（2026-12-11）。新しい main にすると、HTTPS とログインが有効になり（先に管理者を作る）、
-  最初の起動で実ポートの今のアドレスから ports.json を作って以後はツールがアドレスを管理する。更新はユーザーと相談してから
+  2026-12-18 にユーザーの指示で bgptester から RouteVolley をすべて削除した（`~/RouteVolley`、Web設定、実機DUTの試験設定・ログ・結果。コードは main と同じだった）。
+  bgptester では今は何も動いていない。再び使うときは、新しい main を rsync で送ってビルドし直す（HTTPS とログインが有効になるので先に管理者を作る）
 - macOS でも `go vet` / `go test` が通る（probe の Linux 専用部分はビルドタグで分け、他OSでは `probe_other.go` のスタブがエラーを返す。fakedut は Linux 専用）
 - 確認済み（2026-12-11、検証機。詳細は README「開発環境で確認したこと」）: `go vet` / `go test`、cilium/ebpf 版XDPプログラム（`XDPFilter`）、lo での AF_XDP（`Loopback`）、
   fakedut 相手の IPv4 5万＋IPv6 5万経路の試験と V-05（`-default`）・V-06（`-reject`）、`testenv/setup.sh`（FRR 8.4.4）で V-03（5万＋5万）と取り消し、FRR 相手の10回連続実行（V-07）
@@ -79,25 +79,27 @@ grep -qx CLAUDE.local.md .git/info/exclude || echo CLAUDE.local.md >> .git/info/
    現在の構成は 1GbE のみ（ユーザーの指示で最大100万経路）
 2. 見つかった不具合の修正（特にマルチキューRSS、ゼロコピー周り）
 3. 拡張機能 F-13〜F-17（優先度はユーザーが決める）
-4. ログイン認証（F-19）: bgptester を新しい main にするときに、実際の待ち受けアドレス・証明書の置き場所を CLAUDE.local.md に書く（チェックリストは2台目の検証機で確認済み）
+4. ログイン認証（F-19）: bgptester に入れ直すときに、実際の待ち受けアドレス・証明書の置き場所を CLAUDE.local.md に書く（チェックリストは2台目の検証機で確認済み）
 5. ポート設定（F-20）: bgptester（Ubuntu 24.04）でも fakedut 相手に確認（README のチェックリスト。2台目の検証機では確認済み）。実ポートと同じアドレスを fakedut の veth に付けると重なりで拒否されるので、
    `fakedut -net-a 192.0.2.8/30 -net-b 198.51.100.8/30 -net-a6 2001:db8:1a::/64 -net-b6 2001:db8:1b::/64` のように別のサブネットにし、data_dir も実機用と分ける。
-   実ポート（enp59s0f0/f1）での VLAN の確認はユーザーと相談してから。
-   実機用の serve を F-20 のコードで起動し直すと、最初の起動で enp59s0f0/f1 の今のアドレスから ports.json を作る（以後はツールがアドレスを管理する）。
+   実ポートでの VLAN の確認はユーザーと相談してから。
+   実機用の serve を F-20 のコードで初めて起動すると、そのときの実ポートのアドレスから ports.json を作る（以後はツールがアドレスを管理する）。
    未確認: デフォルトルートのあるポートでの起動拒否（単体テストのみ）、再起動後の反映
 
 ## 検証機
 
 - SSH の接続名 `bgptester`（ユーザーの `~/.ssh/config` に登録済み）。Ubuntu 24.04.5、カーネル 6.8、Xeon Silver 4110 ×2（32コア、NUMA 2ノード）、メモリ 256GB
-- ポートA = `enp59s0f0`、ポートB = `enp59s0f1`（Intel X550、ixgbe、10GBASE-T、32キュー、NUMA node0 → 偶数コアを使う）。2026-12-11 から実機DUTに 1GbE で接続（アドレス・AS・設定ファイルは CLAUDE.local.md）
+- 試験用NICは 2026-12-18 から Intel X710（i40e、SFP+、4ポート、NUMA node0 → 偶数コアを使う、各32キュー）。**ポートA = `enp59s0f0np0`、ポートB = `enp59s0f1np1`**
+  （ユーザーが指定）。`enp59s0f2np2`・`enp59s0f3np3` は使わない。2026-12-18 時点で4ポートともアドレスなし・ダウン・XDPなし（RouteVolley が変えた設定は残っていない）。
+  それまでは Intel X550（ixgbe、`enp59s0f0`/`enp59s0f1`、NUMA node0）で、2026-12-11 に実機DUT（1GbE）で試験した。X550 向けの記述（PR #11 のゼロコピー修正など）は X710 では未確認
 - 管理用は `eno1`。**管理用インターフェースにはXDP・設定変更をしない。** Web画面は `0.0.0.0` で待ち受けない（F-19 でログイン・HTTPS が付いても同じ）。
-  Webコンソールは内部NW側のインターフェースのアドレスだけで待ち受けて常時動かしている（アドレス・設定ファイル・起動手順は CLAUDE.local.md）。
+  Webコンソールを動かすときは、内部NW側のインターフェースのアドレスだけで待ち受ける（アドレスは CLAUDE.local.md）。2026-12-18 時点では動かしていない。
   testenv の設定（`127.0.0.1`）で起動したときは、Mac から `ssh -N -L 8080:127.0.0.1:8080 bgptester` で見る（F-19 以降は HTTP のままだがログインが要る）。
   F-19 のコードにすると、ループバック以外で待ち受ける設定は自動で HTTPS（`<data_dir>/tls/` の自己署名証明書）になり、アカウントが無いうちは画面に作成手順だけが出る。
   先に `sudo bin/routevolley user add -admin -c <設定> <名前>` で管理者を作る
 - Go は公式版を `/usr/local/go`（`/etc/profile.d/go.sh` で PATH を追加）。sudo で go test するときは `sudo env PATH=$PATH GOCACHE=$HOME/.cache/go-build GOMODCACHE=$HOME/go/pkg/mod go test ...`
 - コードは Mac のクローンから `rsync -az --delete --exclude bin --exclude web/node_modules --exclude CLAUDE.local.md ./ bgptester:RouteVolley/` で `~/RouteVolley` に送る（検証機は git clone していない）
-- 試験結果は実機用の設定では `/var/lib/routevolley`、testenv の設定では `/tmp/routevolley-data`。FRR は 2026-12-11 にユーザーの指示でパッケージごと削除した。`testenv/setup.sh` を使うときは `apt install frr` から
+- 試験結果の置き場所は設定の `data_dir`（testenv の設定では `/tmp/routevolley-data`。実機用に使っていた `/var/lib/routevolley` は 2026-12-18 に削除）。FRR は 2026-12-11 にユーザーの指示でパッケージごと削除した。`testenv/setup.sh` を使うときは `apt install frr` から
 - 2台目の検証機（2026-12-17〜。Ubuntu 22.04.5、カーネル 5.15。設計書の動作OSではない）。接続名・アドレス・Go の置き場所などは CLAUDE.local.md。
   物理ポート（Broadcom bnxt_en）は DUT 未接続。管理用インターフェースには触らない。make が無いので go build を直接実行する
 
