@@ -34,8 +34,8 @@ grep -qx CLAUDE.local.md .git/info/exclude || echo CLAUDE.local.md >> .git/info/
 
 - ポート設定（F-20）を実装済み（PR #14 で main にマージ、2026-12-17）。
   macOS で `go vet`（Linux 向けも）/ `go test` / `make web`、CLI と Chrome（英語・日本語）での画面を確認した。
-  2026-12-17 に2台目の検証機（Ubuntu 22.04.5、カーネル 5.15。接続名などは CLAUDE.local.md）で fakedut と veth だけを使って確認した（README「開発環境で確認したこと」）。
-  bgptester（Ubuntu 24.04、カーネル 6.8）と実ポートでの VLAN は未確認。デフォルトルートのあるポートでの起動拒否と、再起動後の反映も未確認。
+  2026-12-17 に2台目の検証機（当時は Ubuntu 22.04.5、カーネル 5.15。接続名などは CLAUDE.local.md）で fakedut と veth だけを使って確認した（README「開発環境で確認したこと」）。
+  Ubuntu 24.04（カーネル 6.8）と実ポートでの VLAN は未確認。デフォルトルートのあるポートでの起動拒否と、再起動後の反映も未確認。
   ユーザーと決めたこと: rx-vlan-offload は試験の後も止めたまま。serve 起動時に ports.json を反映できなければ警告して起動を続ける（安全確認に当たれば止める）。
   CLI の run・inject も起動時に反映する。最初の起動では恒久のアドレスを優先し、それでも複数あれば最初の1つを採って警告する。
   自分で決めたこと（README の差分表）: Linux 以外では保存のみ。ports.lock でプロセスをまたいで排他（試験・印加中は共有、変更は排他）。RA で学習したデフォルトルートは警告だけ
@@ -48,7 +48,7 @@ grep -qx CLAUDE.local.md .git/info/exclude || echo CLAUDE.local.md >> .git/info/
 - ログイン認証（F-19）を実装済み（PR #13 で main にマージ、2026-12-17）。ローカルアカウント（管理者・利用者の2ロール）、サーバ側セッション、
   API トークン、操作ログ、HTTPS（未指定なら自己署名証明書を作る）、試験の開始者・中止者の記録。macOS で `go vet` / `go test` / `make web` と、
   HTTPS の serve・CLI・Chrome（英語・日本語）での画面操作を確認した。2026-12-18 に2台目の検証機で README のチェックリスト「Login and accounts (F-19)」を4項目とも確認した
-  （fakedut、HTTPS、SSH トンネル越しの Chrome。README「開発環境で確認したこと」）。このとき見つけた「中止した試験の詳細が context canceled になる」不具合を直した（engine の `settle`）。bgptester（Ubuntu 24.04）では未確認。
+  （fakedut、HTTPS、SSH トンネル越しの Chrome。README「開発環境で確認したこと」）。このとき見つけた「中止した試験の詳細が context canceled になる」不具合を直した（engine の `settle`）。このとき2台目の検証機は Ubuntu 24.04.5（カーネル 6.8）に上がっていたので、設計書の動作OSでの確認になっている。bgptester では未確認。
   ユーザーと決めたこと: 初期パスワードは管理者が決め、管理者が作成・リセットしたアカウントは初回ログインで変更を強制する。最後の管理者は無効化・削除・降格できない
   （「有効で期限なしの管理者」を数える）。他人が開始した試験・経路印加も確認のうえ中止できる。経路印加の操作は操作ログに記録しない。
   依存に golang.org/x/crypto（argon2id）と golang.org/x/term（CLI のパスワード入力）を追加した
@@ -80,8 +80,8 @@ grep -qx CLAUDE.local.md .git/info/exclude || echo CLAUDE.local.md >> .git/info/
    2026-12-11 の実機DUTとの接続は 1GbE だった（ユーザーの指示で最大100万経路）。X710 に替わってからの DUT との接続と速度は未確認なので、始める前にユーザーに聞く
 2. 見つかった不具合の修正（特にマルチキューRSS、ゼロコピー周り）
 3. 拡張機能 F-13〜F-17（優先度はユーザーが決める）
-4. ログイン認証（F-19）: bgptester（Ubuntu 24.04）でも README のチェックリストを確認（2台目の検証機では確認済み）
-5. ポート設定（F-20）: bgptester（Ubuntu 24.04）でも fakedut 相手に確認（README のチェックリスト。2台目の検証機では確認済み）。実ポートと同じアドレスを fakedut の veth に付けると重なりで拒否されるので、
+4. ログイン認証（F-19）: bgptester でも README のチェックリストを確認（2台目の検証機の Ubuntu 24.04.5 では確認済み）
+5. ポート設定（F-20）: Ubuntu 24.04（bgptester か2台目の検証機）でも fakedut 相手に確認（README のチェックリスト。2台目の検証機が 22.04.5 のときに確認済み）。bgptester では実ポートと同じアドレスを fakedut の veth に付けると重なりで拒否されるので、
    `fakedut -net-a 192.0.2.8/30 -net-b 198.51.100.8/30 -net-a6 2001:db8:1a::/64 -net-b6 2001:db8:1b::/64` のように別のサブネットにし、data_dir も実機用と分ける。
    実ポートでの VLAN の確認はユーザーと相談してから。
    bgptester の実機用の ports.json は、最初の起動時にポートにアドレスが無かったので空。実機で試験する前に「ポート設定」画面か `port set` でアドレスを設定する。
@@ -101,7 +101,7 @@ grep -qx CLAUDE.local.md .git/info/exclude || echo CLAUDE.local.md >> .git/info/
 - Go は公式版を `/usr/local/go`（`/etc/profile.d/go.sh` で PATH を追加）。sudo で go test するときは `sudo env PATH=$PATH GOCACHE=$HOME/.cache/go-build GOMODCACHE=$HOME/go/pkg/mod go test ...`
 - コードは Mac のクローンから `rsync -az --delete --exclude bin --exclude web/node_modules --exclude CLAUDE.local.md ./ bgptester:RouteVolley/` で `~/RouteVolley` に送る（検証機は git clone していない）
 - 試験結果の置き場所は設定の `data_dir`（testenv の設定では `/tmp/routevolley-data`。実機用は `/var/lib/routevolley`。2026-12-18 に一度削除したので、それ以前の結果は無い）。FRR は 2026-12-11 にユーザーの指示でパッケージごと削除した。`testenv/setup.sh` を使うときは `apt install frr` から
-- 2台目の検証機（2026-12-17〜。Ubuntu 22.04.5、カーネル 5.15。設計書の動作OSではない）。接続名・アドレス・Go の置き場所などは CLAUDE.local.md。
+- 2台目の検証機（2026-12-17〜。Ubuntu 24.04.5、カーネル 6.8。F-20 の確認の後に 22.04.5（5.15）から上がった。確認結果を書くときは、その場で `uname -r` と `/etc/os-release` を見る）。接続名・アドレス・Go の置き場所などは CLAUDE.local.md。
   物理ポート（Broadcom bnxt_en）は DUT 未接続。管理用インターフェースには触らない。make が無いので go build を直接実行する
 
 ## 構成

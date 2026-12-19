@@ -624,7 +624,7 @@ Checked for port settings (2026-12-12, on macOS; not yet on Linux):
 - Benchmarks: building a probe and handling a received probe with a VLAN tag allocate no memory and are as fast as without
 - `routevolley port show` / `port set` (saved only, as on macOS), and in Chrome in English and Japanese: "Port settings" (confirmation, saving, an overlap error), the port summaries on "Test settings" and "Route injection", and result details with and without recorded port settings
 
-Checked for port settings on Linux (2026-12-17): a second test machine with Ubuntu 22.04.5 and kernel 5.15 (not the Ubuntu 24.04 of the design document), with fakedut on veth only.
+Checked for port settings on Linux (2026-12-17): a second test machine, which at that time ran Ubuntu 22.04.5 and kernel 5.15 (not the Ubuntu 24.04 of the design document), with fakedut on veth only.
 Its physical ports were not used (not connected to a DUT); reading their state (`port show`: netlink, rx-vlan-offload through ethtool, systemd-networkd) works.
 
 - `go vet ./...` and `go test ./...`; as root, `XDPFilter` and `XDPFilterVLAN` (only probes with the port's VLAN ID go to AF_XDP) and AF_XDP on lo (`Loopback`)
@@ -638,7 +638,7 @@ Its physical ports were not used (not connected to a DUT); reading their state (
 - Route injection from the CLI uses port A's addresses (1,000 IPv4 + 1,000 IPv6 routes advertised and withdrawn)
 - The Web UI through an SSH tunnel, in English and Japanese: the actual state with VLAN subinterfaces and rx-vlan-offload, removing a VLAN from the page, and the result details with VLAN and rx-vlan-offload
 
-Checked for login and accounts on Linux (2026-12-18): the same second test machine, with fakedut and `serve` over HTTPS with the self-signed certificate, operated in Chrome through an SSH tunnel.
+Checked for login and accounts on Linux (2026-12-18): the same second test machine, by then upgraded to Ubuntu 24.04.5 and kernel 6.8, with fakedut and `serve` over HTTPS with the self-signed certificate, operated in Chrome through an SSH tunnel.
 
 - In English and Japanese: create the admin with `routevolley user add -admin`, log in, add a user and a temporary account in "Accounts" (the forced password change at the first login), start a test as one user, see who started it as the other user and abort it after the confirmation naming the starter. The result list and details show who started and who aborted the test
 - Expiry: after the temporary account's expiry was moved about a minute ahead through the API, its open page went back to the login page when the expiry passed; logging in again fails with "Incorrect user name or password", the operation log records the reason "Account expired", and "Accounts" shows the account as expired
@@ -688,7 +688,7 @@ Checked for login and accounts on Linux (2026-12-18): the same second test machi
 
 ### Login and accounts (F-19)
 
-- [x] On the test machine with fakedut, in English and Japanese: create the admin with the CLI → log in → create a temporary account and let it expire → start a test as another user, see the warning as the other user and abort it → the result shows who started and who aborted it → the operation log has these records (kernel 5.15; not yet on Ubuntu 24.04)
+- [x] On the test machine with fakedut, in English and Japanese: create the admin with the CLI → log in → create a temporary account and let it expire → start a test as another user, see the warning as the other user and abort it → the result shows who started and who aborted it → the operation log has these records (Ubuntu 24.04.5, kernel 6.8)
 - [x] HTTPS with the self-signed certificate: the fingerprint logged at start matches the browser's; the same certificate is used after a restart
 - [x] Disabling an account with `routevolley user disable` while `serve` runs logs the user out of the Web UI at once
 - [x] Old results (without `started_by`) are shown as before
