@@ -422,3 +422,29 @@ func TestManager(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// A refused port must not leave its addresses in ports.json: they would be
+// taken for the settings of the right interface after the configuration is
+// corrected.
+func TestInitSafety(t *testing.T) {
+	m, k := newManager(t)
+	k.s.Link("rvA").Addrs = append(k.s.Link("rvA").Addrs, addr("192.0.2.1/30", true))
+	routes := k.s.DefaultRoutes
+	k.s.DefaultRoutes = append(slices.Clone(routes), Route{OIFs: []int{k.s.Link("rvA").Index}})
+	if _, err := m.Init(); i18n.ID(err) != "err.ports.unsafe_default_route" {
+		t.Fatal(err)
+	}
+	if _, exists, err := m.store.Load(); exists || err != nil {
+		t.Fatalf("ports.json after a refusal: exists=%v err=%v", exists, err)
+	}
+	// without the default route the current address becomes the setting
+	k.s.DefaultRoutes = routes
+	w, err := m.Init()
+	if err != nil || len(w) != 1 || w[0].ID != "warn.ports.initial" {
+		t.Fatal(w, err)
+	}
+	f, exists, err := m.store.Load()
+	if err != nil || !exists || f.A.IPv4 != "192.0.2.1/30" || len(k.ops) != 0 {
+		t.Fatalf("%+v %v %v %v", f, exists, err, k.ops)
+	}
+}

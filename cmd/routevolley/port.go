@@ -83,6 +83,7 @@ func portCmd(args []string) error {
 	port := strings.ToLower(pos[0])
 	warns, err := m.Init()
 	if err != nil {
+		writeCLIAudit(st, audit.OpPortSet, netcfg.PortLabel(port), err)
 		return err
 	}
 	for _, w := range warns {
