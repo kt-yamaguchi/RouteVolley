@@ -638,6 +638,16 @@ Its physical ports were not used (not connected to a DUT); reading their state (
 - Route injection from the CLI uses port A's addresses (1,000 IPv4 + 1,000 IPv6 routes advertised and withdrawn)
 - The Web UI through an SSH tunnel, in English and Japanese: the actual state with VLAN subinterfaces and rx-vlan-offload, removing a VLAN from the page, and the result details with VLAN and rx-vlan-offload
 
+Checked for port settings on Ubuntu 24.04 (2026-12-20): the same second test machine with Ubuntu 24.04.5 and kernel 6.8, with fakedut on veth and, for the start refusals, a separate network namespace. The physical ports and the Web UI were not used.
+
+- `go vet ./...` and `go test ./...`; as root, `XDPFilter`, `XDPFilterVLAN` and AF_XDP on lo (`Loopback`)
+- First start with addresses on the ports (plus an extra IPv4 address): `ports.json` (0600) takes them over, a warning names the extra address, and it is removed when the test starts
+- `port set`: changing an address; refusing an overlap with port B, VLAN 5000 and any change while a test runs. Every attempt is in the operation log
+- 20,000 IPv4 + 20,000 IPv6 routes, all reached with no receive drops: untagged with AF_XDP (copy/native); with VLAN 100 on both ports, twice with AF_XDP (rx-vlan-offload of rvA turned off, then "already off") and once with the `afpacket` driver. Removing the VLAN deletes the subinterfaces
+- After fakedut recreated its veths (no addresses), `run` applies the settings again at start and the test reaches everything
+- With an IPv4 default route on port A or B, a static IPv6 default route on port A, or a VLAN subinterface RouteVolley did not create, `serve`, `run` and `port set` all stop with an error, and the links, addresses and routes stay as they were
+- This check found that a refused `port set`, when there was no `ports.json` yet, still created it with the current addresses of the refused interface. After correcting the interface name, `serve` then warned about an overlap and did not apply the settings. Fixed: `port set` makes the safety checks before creating `ports.json`, as `serve` and `run` do
+
 Checked for login and accounts on Linux (2026-12-18): the same second test machine, by then upgraded to Ubuntu 24.04.5 and kernel 6.8, with fakedut and `serve` over HTTPS with the self-signed certificate, operated in Chrome through an SSH tunnel.
 
 - In English and Japanese: create the admin with `routevolley user add -admin`, log in, add a user and a temporary account in "Accounts" (the forced password change at the first login), start a test as one user, see who started it as the other user and abort it after the confirmation naming the starter. The result list and details show who started and who aborted the test
@@ -695,11 +705,11 @@ Checked for login and accounts on Linux (2026-12-18): the same second test machi
 
 ### Port settings (F-20)
 
-- [x] `sudo go test ./internal/probe -run XDPFilter -v` passes, including `XDPFilterVLAN` (only probes with the port's VLAN ID go to AF_XDP) (kernel 5.15; not yet on 6.8)
+- [x] `sudo go test ./internal/probe -run XDPFilter -v` passes, including `XDPFilterVLAN` (only probes with the port's VLAN ID go to AF_XDP) (kernels 5.15 and 6.8)
 - [x] On the test machine with fakedut: the first start creates `ports.json` from the current addresses; `port set` and "Port settings" change the addresses (check with `ip addr`); a test runs to the end
 - [x] `fakedut -vlan 100` with VLAN 100 on both ports: a test runs to the end with AF_XDP (the event log says rx-vlan-offload was turned off) and with the `afpacket` driver; removing the VLAN deletes the subinterfaces
 - [x] The Apply button is disabled and `PUT /api/ports/a` and `routevolley port set` are refused while a test or route injection runs (the API by unit tests)
-- [ ] Starting with a port that has a default route stops with an error and leaves the port unchanged (use a veth, never the management interface)
+- [x] Starting with a port that has a default route stops with an error and leaves the port unchanged (use a veth, never the management interface) (checked in a separate network namespace)
 - [ ] After a reboot, the settings are applied again when `serve` starts; a port still managed by netplan shows the warning
 - [ ] With a real NIC and DUT: VLAN probes with AF_XDP zero-copy (ixgbe), rx-vlan-offload turned off on port A, and the DUT on VLAN subinterfaces
 

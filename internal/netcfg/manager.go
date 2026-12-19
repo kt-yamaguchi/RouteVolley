@@ -137,9 +137,12 @@ func (m *Manager) Startup() (changes, warns []i18n.Message, err error) {
 
 // Init creates ports.json from the current addresses of the ports when it
 // does not exist yet (changing nothing), so that changing one port does not
-// clear the other. It is what `routevolley port set` does first.
+// clear the other. It is what `routevolley port set` does first. The safety
+// checks come first, as in Startup: a management interface named by mistake
+// must not leave its addresses in ports.json.
 func (m *Manager) Init() ([]i18n.Message, error) {
-	if _, exists, err := m.store.Load(); err != nil || exists {
+	f, exists, err := m.store.Load()
+	if err != nil || exists {
 		return nil, err
 	}
 	snap, err := m.k.snapshot()
@@ -147,6 +150,9 @@ func (m *Manager) Init() ([]i18n.Message, error) {
 		return nil, nil
 	}
 	if err != nil {
+		return nil, err
+	}
+	if _, err := Safety(snap, m.ifA, m.ifB, m.listen, f); err != nil {
 		return nil, err
 	}
 	return m.initFile(snap)
