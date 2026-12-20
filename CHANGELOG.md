@@ -2,7 +2,7 @@
 
 Versions follow [Semantic Versioning](https://semver.org/). While the major version is 0, the API, the settings and the result files may change between minor versions.
 
-## [0.1.0] - Unreleased
+## [0.1.0] - 2026-12-21
 
 First release.
 
