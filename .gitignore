@@ -3,3 +3,4 @@
 *.out
 *.tmp
 /web/node_modules/
+/release/

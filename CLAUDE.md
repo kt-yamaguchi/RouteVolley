@@ -148,6 +148,9 @@ sudo bin/routevolley port show -c <設定>                # ポート設定と�
 sudo bin/routevolley port set -c <設定> a -ipv4 192.0.2.1/30 -ipv6 2001:db8:a::1/64 [-vlan N|none]
 ```
 
+リリースの手順（タグ付けと公開はユーザーの確認を取ってから）: CHANGELOG.md の日付を入れて main にマージ → main でタグ `vX.Y.Z` を付けて push → そのタグのきれいな状態で `make release`
+（`release/` に linux/amd64 の tar.gz と SHA256SUMS ができる）→ `gh release create`。バージョン文字列に `v` は付けない（Makefile がタグから外す。画面が `v` を付ける）。
+
 macOS で Web画面を確認する方法: `go build -o <一時ディレクトリ>/routevolley ./cmd/routevolley` して、ポートを `lo0` / `en0`、`data_dir` を一時ディレクトリにした
 システム設定で `serve` する（試験は実行できないが、画面・API・WebSocket・結果の閲覧は動く。先に同じ設定で `user add -admin` して、ログインする）。結果画面を見るには、`store.Analyze` / `SaveMeta` / `SaveCurve` で
 サンプル結果を書く使い捨てのプログラムを作る（リポジトリには置いていない）。スクリーンショットや操作の確認は、一時ディレクトリに `playwright-core` を入れて

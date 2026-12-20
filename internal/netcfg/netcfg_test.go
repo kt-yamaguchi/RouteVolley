@@ -22,7 +22,7 @@ func baseSnap() *Snapshot {
 		Links: []Link{
 			{Index: 1, Name: "lo", Up: true, Loopback: true, Addrs: []Addr{addr("127.0.0.1/8", true), addr("::1/128", true)}},
 			{Index: 2, Name: "eno1", Up: true, Addrs: []Addr{addr("192.168.10.7/24", true), addr("fe80::1/64", true)}},
-			{Index: 3, Name: "eno2", Up: true, Addrs: []Addr{addr("10.51.4.17/24", true)}},
+			{Index: 3, Name: "eno2", Up: true, Addrs: []Addr{addr("10.0.0.10/24", true)}},
 			{Index: 4, Name: "rvA", Up: true, Addrs: []Addr{addr("fe80::a/64", true)}},
 			{Index: 5, Name: "rvB", Up: true, Addrs: []Addr{addr("fe80::b/64", true)}},
 		},
@@ -77,7 +77,7 @@ func TestParse(t *testing.T) {
 
 func TestSafety(t *testing.T) {
 	f := &File{}
-	if _, err := Safety(baseSnap(), "rvA", "rvB", []netip.Addr{netip.MustParseAddr("10.51.4.17")}, f); err != nil {
+	if _, err := Safety(baseSnap(), "rvA", "rvB", []netip.Addr{netip.MustParseAddr("10.0.0.10")}, f); err != nil {
 		t.Fatal(err)
 	}
 	cases := []struct {
@@ -105,7 +105,7 @@ func TestSafety(t *testing.T) {
 		if c.modify != nil {
 			c.modify(s)
 		}
-		_, err := Safety(s, c.a, c.b, []netip.Addr{netip.MustParseAddr("10.51.4.17")}, f)
+		_, err := Safety(s, c.a, c.b, []netip.Addr{netip.MustParseAddr("10.0.0.10")}, f)
 		if i18n.ID(err) != c.id {
 			t.Errorf("%s/%s: got %v, want %s", c.a, c.b, err, c.id)
 		}
@@ -148,7 +148,7 @@ func TestValidate(t *testing.T) {
 	}{
 		{"err.ports.overlap_ab", PortSettings{IPv4: "192.0.2.1/24"}, PortSettings{IPv4: "192.0.2.9/30"}, nil},
 		{"err.ports.overlap_ab", PortSettings{IPv6: "2001:db8::1/32"}, PortSettings{IPv6: "2001:db8:b::1/64"}, nil},
-		{"err.ports.overlap_other", PortSettings{IPv4: "10.51.4.100/24"}, PortSettings{}, nil},
+		{"err.ports.overlap_other", PortSettings{IPv4: "10.0.0.100/24"}, PortSettings{}, nil},
 		{"err.ports.overlap_other", PortSettings{IPv4: "10.0.0.1/8"}, PortSettings{}, nil}, // contains eno2's subnet
 		{"err.ports.no_interface", PortSettings{}, PortSettings{}, func(s *Snapshot) { s.Links = s.Links[:4] }},
 		{"err.ports.vlan_name_taken", PortSettings{VLAN: 7}, PortSettings{}, func(s *Snapshot) {
@@ -334,7 +334,7 @@ func (k *fakeKernel) exec(op Op) ([]i18n.Message, error) {
 
 func newManager(t *testing.T) (*Manager, *fakeKernel) {
 	k := &fakeKernel{s: baseSnap(), fail: -1}
-	m := NewManager(t.TempDir(), "rvA", "rvB", "10.51.4.17:8443")
+	m := NewManager(t.TempDir(), "rvA", "rvB", "10.0.0.10:8443")
 	m.k = k
 	return m, k
 }

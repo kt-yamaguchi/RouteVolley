@@ -25,9 +25,8 @@ DUTに最大200万経路をeBGPで一気に広報し、全プレフィックス�
 - Web画面とコマンドラインツールは英語（既定）と日本語に対応
 
 > **状態**: 設計書のフェーズ1〜4、経路印加（F-18）、アカウントとログイン（F-19）、ポート設定（F-20）を実装済み。初版の後、自前で実装していた部分の一部（XDPプログラムの読み込み、YAML、WebSocket、グラフ）を
-> 設計書どおりのライブラリに差し替えました。開発環境での機能確認は済んでいますが、差し替え後のXDPプログラムを実カーネルで動かすこと、
-> 実機NICでの性能（200万パケット/秒）、実機ルータでの検証（フェーズ5）はこれからです。
-> 下の「実機で確認してほしい項目」を参照してください。
+> 設計書どおりのライブラリに差し替えました。機能は Ubuntu 24.04（カーネル 6.8）で、実機ルータとの試験は 1Gbps 接続（Intel X550、ゼロコピー）で100万経路まで確認しています。
+> 拡張機能 F-13〜F-17 は今後の予定です。既知の制限は [CHANGELOG.md](CHANGELOG.md)（英語）を参照してください。
 
 ## 必要なもの
 
@@ -40,6 +39,18 @@ DUTに最大200万経路をeBGPで一気に広報し、全プレフィックス�
 | ビルド | Go 1.25 以上（Ubuntu 24.04 の apt の Go は古いので https://go.dev/dl/ から入れる。Goモジュールは自動で取得）。Web画面を変更する場合のみ Node.js（npm） |
 
 ## ビルドとインストール
+
+リリース版（Linux、x86-64）を使う場合は、[Releases](https://github.com/kt-yamaguchi/RouteVolley/releases) からアーカイブと `SHA256SUMS` をダウンロードします。ビルドは不要です:
+
+```sh
+sha256sum -c SHA256SUMS
+tar xzf routevolley-0.1.0-linux-amd64.tar.gz && cd routevolley-0.1.0-linux-amd64
+sudo install -m 0755 bin/routevolley bin/probe-bench /usr/local/bin/
+sudo install -d /etc/routevolley /var/lib/routevolley
+sudo install -m 0644 deploy/config.example.yaml /etc/routevolley/config.yaml   # 初回だけ（既存のファイルを上書きする）
+```
+
+ソースからビルドする場合:
 
 ```sh
 make build          # bin/routevolley, bin/probe-bench, bin/fakedut
