@@ -32,10 +32,7 @@ release:
 	deploy/build-release.sh $(VERSION)
 
 install: build
-	install -m 0755 bin/routevolley /usr/local/bin/routevolley
-	install -m 0755 bin/probe-bench /usr/local/bin/probe-bench
-	install -d /etc/routevolley /var/lib/routevolley
-	test -f /etc/routevolley/config.yaml || install -m 0644 deploy/config.example.yaml /etc/routevolley/config.yaml
+	deploy/install.sh
 
 clean:
 	rm -rf bin release

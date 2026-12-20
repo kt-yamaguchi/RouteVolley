@@ -8,8 +8,8 @@
 //	events.log    BGP events, state changes and warnings (English text)
 //	events.jsonl  the same events with message IDs, for display in any language
 //
-// The list of tests is built from the meta.json files (see README for why
-// SQLite is not used in this version).
+// The list of tests is built from the meta.json files (see
+// docs/development.md for why SQLite is not used in this version).
 package store
 
 import (

@@ -1,7 +1,7 @@
 # CLAUDE.md — RouteVolley 開発の引き継ぎメモ
 
 ルータ（DUT）のBGP経路学習性能（データプレーン収束時間）を計測するOSSツール。
-利用者向けの説明は README.md（英語、主版）と README.ja.md（日本語）。このファイルは開発を続けるための前提・経緯・注意点。
+利用者向けの説明は README.md（英語、主版）と README.ja.md（日本語）。設計書との差分・確認結果・実機で確認する項目・開発版からの移行は docs/development.md（英語、主版）と docs/development.ja.md（日本語）。このファイルは開発を続けるための前提・経緯・注意点。
 
 ## 環境固有の情報（CLAUDE.local.md）
 
@@ -28,35 +28,35 @@ grep -qx CLAUDE.local.md .git/info/exclude || echo CLAUDE.local.md >> .git/info/
 - 19章: ポート設定（F-20）。ポートA・BのVLAN・IPv4・IPv6 を Web画面・API・CLI からツールが設定する（試験設定・印加設定・プロファイルからテスタ側アドレスを削除）
 - 初版の範囲外: 拡張機能 F-13〜F-17（取り消し収束、フルルート模擬、MRT、広報レート制御、自動繰り返し）、Webログイン認証（後に F-19 として実装）、PDF出力
 - 動作OSは Ubuntu 24.04。接続は eBGP のみ（iBGP不要）
-- 仕様に曖昧な点があれば実装前に質問する。設計書と異なる実装にした場合は理由を README「設計書との差分」に記録する
+- 仕様に曖昧な点があれば実装前に質問する。設計書と異なる実装にした場合は理由を docs/development.md「設計書との差分」に記録する
 
 ## 現状（2026-12-20 時点）
 
 - ポート設定（F-20）を実装済み（PR #14 で main にマージ、2026-12-17）。
   macOS で `go vet`（Linux 向けも）/ `go test` / `make web`、CLI と Chrome（英語・日本語）での画面を確認した。
-  2026-12-17 に2台目の検証機（当時は Ubuntu 22.04.5、カーネル 5.15。接続名などは CLAUDE.local.md）で fakedut と veth だけを使って確認した（README「開発環境で確認したこと」）。
+  2026-12-17 に2台目の検証機（当時は Ubuntu 22.04.5、カーネル 5.15。接続名などは CLAUDE.local.md）で fakedut と veth だけを使って確認した（docs/development.md「開発環境で確認したこと」）。
   2026-12-20 に同じ検証機の Ubuntu 24.04.5（カーネル 6.8）でも確認し、デフォルトルートのあるポートでの起動拒否も確かめた（専用のネットワーク名前空間）。
   このとき見つけた「拒否された `port set` が ports.json を作ってしまう」不具合を直した（`Manager.Init` で先に `Safety`）。実ポートでの VLAN と、再起動後の反映・netplan 管理下の警告は未確認。
   ユーザーと決めたこと: rx-vlan-offload は試験の後も止めたまま。serve 起動時に ports.json を反映できなければ警告して起動を続ける（安全確認に当たれば止める）。
   CLI の run・inject も起動時に反映する。最初の起動では恒久のアドレスを優先し、それでも複数あれば最初の1つを採って警告する。
-  自分で決めたこと（README の差分表）: Linux 以外では保存のみ。ports.lock でプロセスをまたいで排他（試験・印加中は共有、変更は排他）。RA で学習したデフォルトルートは警告だけ
+  自分で決めたこと（docs/development.md の差分表）: Linux 以外では保存のみ。ports.lock でプロセスをまたいで排他（試験・印加中は共有、変更は排他）。RA で学習したデフォルトルートは警告だけ
 
-- フェーズ1〜4を実装済み。フェーズ5（実機検証）は、実機DUT（1GbE）で100万経路までの試験が済んだ（2026-12-11。詳細は README「開発環境で確認したこと」の「実機DUTで確認したこと」）
-- 経路印加（F-18）を実装済み（2026-12-11、PR #8 で main にマージ）。開発時の確認は README「開発環境で確認したこと」。
-  ユーザーと決めたこと: インターネット分布の配置は「空いている最も低い境界に置き、隙間を後の経路で埋める」（バディ方式。設計書の「前の次」だと空間が足りない。README の差分表）、
+- フェーズ1〜4を実装済み。フェーズ5（実機検証）は、実機DUT（1GbE）で100万経路までの試験が済んだ（2026-12-11。詳細は docs/development.md「開発環境で確認したこと」の「実機DUTで確認したこと」）
+- 経路印加（F-18）を実装済み（2026-12-11、PR #8 で main にマージ）。開発時の確認は docs/development.md「開発環境で確認したこと」。
+  ユーザーと決めたこと: インターネット分布の配置は「空いている最も低い境界に置き、隙間を後の経路で埋める」（バディ方式。設計書の「前の次」だと空間が足りない。docs/development.md の差分表）、
   広報中の停止はメッセージ境界で打ち切ってから設定した全経路に停止時の動作、2セッションの片方が切れたら残りにも停止時の動作をして停止中へ。
   IPv4 経路長の分布表は元の仕様の表（APNIC）のままにする（ユーザーが別の表を示したが、2026-12-11 に今のままでよいと決めた）
 - ログイン認証（F-19）を実装済み（PR #13 で main にマージ、2026-12-17）。ローカルアカウント（管理者・利用者の2ロール）、サーバ側セッション、
   API トークン、操作ログ、HTTPS（未指定なら自己署名証明書を作る）、試験の開始者・中止者の記録。macOS で `go vet` / `go test` / `make web` と、
-  HTTPS の serve・CLI・Chrome（英語・日本語）での画面操作を確認した。2026-12-18 に2台目の検証機で README のチェックリスト「Login and accounts (F-19)」を4項目とも確認した
-  （fakedut、HTTPS、SSH トンネル越しの Chrome。README「開発環境で確認したこと」）。このとき見つけた「中止した試験の詳細が context canceled になる」不具合を直した（engine の `settle`）。このとき2台目の検証機は Ubuntu 24.04.5（カーネル 6.8）に上がっていたので、設計書の動作OSでの確認になっている。bgptester では未確認。
+  HTTPS の serve・CLI・Chrome（英語・日本語）での画面操作を確認した。2026-12-18 に2台目の検証機で docs/development.md のチェックリスト「Login and accounts (F-19)」を4項目とも確認した
+  （fakedut、HTTPS、SSH トンネル越しの Chrome。docs/development.md「開発環境で確認したこと」）。このとき見つけた「中止した試験の詳細が context canceled になる」不具合を直した（engine の `settle`）。このとき2台目の検証機は Ubuntu 24.04.5（カーネル 6.8）に上がっていたので、設計書の動作OSでの確認になっている。bgptester では未確認。
   ユーザーと決めたこと: 初期パスワードは管理者が決め、管理者が作成・リセットしたアカウントは初回ログインで変更を強制する。最後の管理者は無効化・削除・降格できない
   （「有効で期限なしの管理者」を数える）。他人が開始した試験・経路印加も確認のうえ中止できる。経路印加の操作は操作ログに記録しない。
   依存に golang.org/x/crypto（argon2id）と golang.org/x/term（CLI のパスワード入力）を追加した
 - 開発環境: macOS（arm64）。Mac mini（Go 1.27、Node.js 26、Google Chrome あり）と MacBook（2026-12-11 に Homebrew で Go 1.27・Node.js 26 を入れた。Google Chrome あり）。goimports は入っていない。Docker・Linux VM は無い
 - 検証機: 下の「検証機」の節を参照
 - 初版は Go標準ライブラリのみで実装した（当時の環境でモジュール・npmを取得できなかったため）。
-  2026-12-05 にユーザーと見直して、次のように決めた（理由は README「設計書との差分」）:
+  2026-12-05 にユーザーと見直して、次のように決めた（理由は docs/development.md「設計書との差分」）:
   - 差し替えた: XDPプログラムの読み込み → cilium/ebpf（asm、clang不要）、YAML → go.yaml.in/yaml/v3、WebSocket → coder/websocket、グラフ → Apache ECharts（npm＋esbuild）
   - 残した: AF_XDP 本体（slavc/xdp は機能不足）、結果一覧の meta.json 走査（SQLiteはF-17で件数が増えるときに再検討）、Web画面のフレームワークなし（Reactは画面が増えるときに再検討）
 - **Git の状態**: PR #1（ライブラリ差し替え）、PR #2（README 更新・ライセンス同梱・英語版 README）、PR #3（事前チェックで停止したときの終了メッセージ）、
@@ -66,7 +66,7 @@ grep -qx CLAUDE.local.md .git/info/exclude || echo CLAUDE.local.md >> .git/info/
 - **bgptester の状態**: 2026-12-18 にユーザーの指示で RouteVolley をすべて削除し（それまでの Web設定、実機DUTの試験設定・ログ・結果も消えた）、同じ日に main（2781c92、PR #16 まで）を入れ直した。
   Webコンソールを HTTPS・ログインありで起動し、管理者はユーザーが作った。起動した時点ではポートのアドレスは未設定（ports.json は空）。設定ファイル・待ち受けアドレス・証明書・起動手順は CLAUDE.local.md
 - macOS でも `go vet` / `go test` が通る（probe の Linux 専用部分はビルドタグで分け、他OSでは `probe_other.go` のスタブがエラーを返す。fakedut は Linux 専用）
-- 確認済み（2026-12-11、検証機。詳細は README「開発環境で確認したこと」）: `go vet` / `go test`、cilium/ebpf 版XDPプログラム（`XDPFilter`）、lo での AF_XDP（`Loopback`）、
+- 確認済み（2026-12-11、検証機。詳細は docs/development.md「開発環境で確認したこと」）: `go vet` / `go test`、cilium/ebpf 版XDPプログラム（`XDPFilter`）、lo での AF_XDP（`Loopback`）、
   fakedut 相手の IPv4 5万＋IPv6 5万経路の試験と V-05（`-default`）・V-06（`-reject`）、`testenv/setup.sh`（FRR 8.4.4）で V-03（5万＋5万）と取り消し、FRR 相手の10回連続実行（V-07）
 - 確認済み（2026-12-11、実機DUT。両ポート 1GbE）: ゼロコピー（両ポート zerocopy/native、ポートA 全32キュー）、IPv4＋IPv6 で 1万＋1万〜50万＋50万（合計100万）経路の試験、
   100万経路で毎秒100万プローブを遅延なく送信、Web画面からの試験（ユーザーが確認）
@@ -76,12 +76,12 @@ grep -qx CLAUDE.local.md .git/info/exclude || echo CLAUDE.local.md >> .git/info/
 
 ## 次にやること（候補）
 
-0. 経路印加: 実機（FRR・実ルータ）での確認（README のチェックリスト）
+0. 経路印加: 実機（FRR・実ルータ）での確認（docs/development.md のチェックリスト）
 1. 10GbE で接続できるようになったら: `probe-bench` で IPv4/IPv6 200万パケット/秒×60秒（フェーズ1の完了条件、V-01）、200万経路（V-02）、実機ルータで V-05・V-06・V-08。
    2026-12-11 の実機DUTとの接続は 1GbE だった（ユーザーの指示で最大100万経路）。X710 に替わってからの DUT との接続と速度は未確認なので、始める前にユーザーに聞く
 2. 見つかった不具合の修正（特にマルチキューRSS、ゼロコピー周り）
 3. 拡張機能 F-13〜F-17（優先度はユーザーが決める）
-4. ログイン認証（F-19）: bgptester でも README のチェックリストを確認（2台目の検証機の Ubuntu 24.04.5 では確認済み）
+4. ログイン認証（F-19）: bgptester でも docs/development.md のチェックリストを確認（2台目の検証機の Ubuntu 24.04.5 では確認済み）
 5. ポート設定（F-20）: fakedut 相手の確認は2台目の検証機で済んだ（22.04.5 と 24.04.5）。bgptester で fakedut を使うときは、実ポートと同じアドレスを fakedut の veth に付けると重なりで拒否されるので、
    `fakedut -net-a 192.0.2.8/30 -net-b 198.51.100.8/30 -net-a6 2001:db8:1a::/64 -net-b6 2001:db8:1b::/64` のように別のサブネットにし、data_dir も実機用と分ける。
    実ポートでの VLAN の確認はユーザーと相談してから。
@@ -130,6 +130,7 @@ internal/webtls/    HTTPS の証明書（指定ファイル、または <data_di
 internal/config/    システム設定（go.yaml.in/yaml/v3、未知のキーはエラー）、試験設定と検証（Resolve）、inject.go（経路印加設定）
 internal/i18n/      メッセージカタログ（locales/en.json・ja.json、go:embed）、Message（ID＋引数）、i18n.New のエラー、Accept-Language・-lang の解釈
 web/                src（TypeScript、フレームワークなし、グラフは ECharts）、static（index.html, style.css）、dist（esbuild で1ファイルにまとめたもの、コミット対象、go:embed）
+docs/               開発の記録（development.md / development.ja.md。README から分けた。配布アーカイブにも入れる）
 testenv/            setup.sh（netns＋FRR、up -vlan N）、fakedut（FRR不要のソフトウェアDUT、veth と netns を自作。-show-attrs で受信した属性を表示、-vlan N）。
                     どちらもテスタ側のアドレスは設定しない（ポート設定で入れる）
 ```
@@ -137,6 +138,7 @@ testenv/            setup.sh（netns＋FRR、up -vlan N）、fakedut（FRR不要
 ## コマンド
 
 ```sh
+sudo ./install.sh [--uninstall]   # 配布アーカイブの中（リポジトリでは deploy/install.sh、make install も同じ）。設定・データは上書き・削除せず、サービスの有効化・起動・再起動もしない
 make build              # bin/routevolley, bin/probe-bench, bin/fakedut（CGO不要の静的バイナリ）
 go vet ./... && go test ./...
 make bench
@@ -168,8 +170,8 @@ macOS で Web画面を確認する方法: `go build -o <一時ディレクトリ
   画面の文字を変えたら英語・日本語の両方で表示を確かめる（英語は長くなりやすいので折り返し・はみ出しに注意）
 - 送受信のホットパス（Template.Write、Arrivals.Handle、TxQueue.Send、RxQueue.Poll）ではメモリ確保とロックを避け、ベンチマークで確認する
 - パケットの組み立て・解析、UPDATE組み立て、経路生成、累積曲線には単体テストを付ける。UPDATEは既知バイト列と照合する
-- フェーズの終わりに、動作確認手順と「実機で確認してほしい項目」を README に書く
-- README は英語版（README.md、主版）と日本語版（README.ja.md）を同じ内容に保つ。README を変えるときは、両方を同じコミットで直し、章立て・コマンド例・設定例・表・API一覧・チェックリストを揃える。
+- フェーズの終わりに、動作確認手順と「実機で確認してほしい項目」を docs/development.md・development.ja.md に書く（README には使う人向けの説明だけを書き、F-xx・V-xx・フェーズなど設計書の番号は出さない）
+- README は英語版（README.md、主版）と日本語版（README.ja.md）を同じ内容に保つ（docs/development.md と development.ja.md も同じ）。変えるときは、両方を同じコミットで直し、章立て・コマンド例・設定例・表・API一覧・チェックリストを揃える。
   英語版は逐語訳にせず自然な技術英文で書き、画面の表示名は画面の英語表記に合わせる
 - 依存ライブラリの追加・差し替えはユーザーと相談して決める。バイナリは CGO なしの静的バイナリを保つ（SQLite を入れるなら modernc.org/sqlite のような純Go実装）。
   依存を変えたら `make web` で `web/dist/THIRD_PARTY_LICENSES.txt` を作り直し、README のライセンス表も更新する
@@ -196,7 +198,7 @@ macOS で Web画面を確認する方法: `go build -o <一時ディレクトリ
 - `TestInjectEstablishTimeout` は並列で重いときにまれに落ちる（以前からのタイミングの問題。単独で再実行すると通る）
 - 起動時に既に別のXDPプログラムが付いていると装着に失敗する（`ip link set dev X xdp off`）。RouteVolley のXDPは BPF link なのでプロセス終了で自動的に外れる
 - `POST /api/tests` は本文が空・`{}`・`null` なら現在の設定で開始。検証を通った設定だけを「現在の設定」として保存する
-- 送信遅延の判定は周期の1%（最低1ms）の許容あり（README の差分表参照）
+- 送信遅延の判定は周期の1%（最低1ms）の許容あり（docs/development.md の差分表参照）
 - cilium/ebpf の asm は macOS 上では Linux のヘルパー呼び出し（FnRedirectMap など）を Marshal できない。XDPプログラムのテストは Linux（root）でしか動かない
 - XDPプログラムの「ソケットが無いときの動作」は引数。本番は XDP_PASS、テストは XDP_DROP にして、振り分けに到達したかを見分ける
 - go.mod は go 1.25（cilium/ebpf v0.22 の要件）。Ubuntu 24.04 の apt の Go は古い
@@ -205,7 +207,7 @@ macOS で Web画面を確認する方法: `go build -o <一時ディレクトリ
 - **fakedut・testenv の veth は設計書の例と同じアドレス（192.0.2.1/30 など）を使う。** 実機ポートにも同じアドレスがあると、ARP・ping・BGP が veth 側に行き、実機に届いたように見えてしまう（2026-12-11 に実際に起きた）。
   実機で確認するときは veth が無いこと（`ip -br link | grep rv`）を先に確かめる。応答時間が 0.01ms 台なら veth
 - ixgbe は XDP プログラムを装着するとリンクをリセットする（1GbE で約4秒）。ゼロコピー送信には送信専用ポートにも XDP プログラムが要り、
-  そのキューの受信バッファも UMEM から取られる（PR #11。README の差分表「ポートBのXDP」）
+  そのキューの受信バッファも UMEM から取られる（PR #11。docs/development.md の差分表「ポートBのXDP」）
 - 試験用プレフィックスの範囲に DUT 自身のアドレスがあると、そのプレフィックスは毎回未到達になり、事前チェックでも検出できない（2026-12-11 の実機DUT。ツールの問題ではない）
 - FRR（8.4.4）相手の試験では、最初の到達がほぼ 500ms か 1000ms ちょうどに揃う（fakedut ではそうならない）。FRR が経路をまとめて FIB に入れるためと思われるが原因は未確認。ツールの不具合と決めつけない
 - `routevolley run` の終了メッセージは終了理由ごとに出し分ける（`endError`、PR #3）。終了コードは全到達で0、それ以外は1
