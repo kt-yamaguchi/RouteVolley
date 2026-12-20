@@ -138,6 +138,7 @@ testenv/            setup.sh（netns＋FRR、up -vlan N）、fakedut（FRR不要
 ## コマンド
 
 ```sh
+sudo ./install.sh [--uninstall]   # 配布アーカイブの中（リポジトリでは deploy/install.sh、make install も同じ）。設定・データは上書き・削除せず、サービスの有効化・起動・再起動もしない
 make build              # bin/routevolley, bin/probe-bench, bin/fakedut（CGO不要の静的バイナリ）
 go vet ./... && go test ./...
 make bench

@@ -54,7 +54,7 @@ The method follows the ideas of [RFC 7747](https://www.rfc-editor.org/rfc/rfc774
    ```
 
 3. Set up eBGP with port A on the DUT, and make sure that no default route covers the test prefixes ([Prepare the DUT](#2-prepare-the-dut))
-4. Start the Web UI with `sudo routevolley serve`, open `https://<tester>:8080/` and log in. The certificate is self-signed: compare its fingerprint with the one logged at start
+4. Start the Web UI with `sudo systemctl enable --now routevolley`, open `https://<tester>:8080/` and log in. The certificate is self-signed: compare its fingerprint with the one in `sudo journalctl -u routevolley`
 5. Enter the BGP peers, the gateways and the routes on "Test settings", and start on "Run test". The chart shows how many prefixes the DUT forwards; "Results" shows the convergence time
 
 No router at hand? Try it with the [software DUT](#fakedut-a-software-dut-that-does-not-need-frr).
@@ -76,16 +76,19 @@ To use a release (Linux on x86-64), download the archive and `SHA256SUMS` from [
 ```sh
 sha256sum -c SHA256SUMS
 tar xzf routevolley-0.1.0-linux-amd64.tar.gz && cd routevolley-0.1.0-linux-amd64
-sudo install -m 0755 bin/routevolley bin/probe-bench /usr/local/bin/
-sudo install -d /etc/routevolley /var/lib/routevolley
-sudo install -m 0644 deploy/config.example.yaml /etc/routevolley/config.yaml   # first installation only: overwrites the file
+sudo ./install.sh
 ```
+
+`install.sh` installs the programs in `/usr/local/bin`, the example configuration as `/etc/routevolley/config.yaml` and a systemd unit, and shows the next steps. It does not start anything.
+
+- **Update**: run `install.sh` of the new version. The configuration and the data are kept. If the service is running, restart it when no test is running (`sudo systemctl restart routevolley`)
+- **Uninstall**: `sudo systemctl disable --now routevolley`, then `sudo ./install.sh --uninstall`. The configuration (`/etc/routevolley`) and the data (`/var/lib/routevolley`) are kept; delete them yourself if you no longer need them
 
 To build from source:
 
 ```sh
 make build          # bin/routevolley, bin/probe-bench, bin/fakedut
-sudo make install   # installs to /usr/local/bin and /etc/routevolley/config.yaml (example)
+sudo make install   # the same as install.sh
 ```
 
 The built Web UI (`web/dist`) is committed to the repository, so Go alone is enough to build.
@@ -95,7 +98,14 @@ TypeScript does the type checking and esbuild bundles everything into one file. 
 You can also develop on macOS. Packet I/O (AF_XDP / AF_PACKET) and fakedut are Linux-only, so on macOS use `go vet ./...` and `go test ./...` to check the other parts (BGP, test settings, results, API, Web UI). `make build` is for Linux.
 `routevolley serve` runs on macOS for the Web UI and for viewing results, but it cannot run tests.
 
-To run it under systemd, use `deploy/routevolley.service`.
+To run the Web UI as a service, finish the configuration first (see "Quick start"), then:
+
+```sh
+sudo systemctl enable --now routevolley   # start now and at every boot
+sudo journalctl -u routevolley            # log, with the certificate fingerprint
+```
+
+To change the unit, use `sudo systemctl edit routevolley`, so that an update does not overwrite your changes.
 
 ## Usage
 
@@ -529,7 +539,7 @@ internal/i18n/      message catalog (locales/en.json, locales/ja.json) and forma
 internal/netcfg/    port settings (ports.json, checks, applying them with netlink, VLAN subinterfaces, ethtool)
 web/                Web UI (src: TypeScript, static: HTML/CSS, dist: built files). Charts by Apache ECharts
 testenv/            test environments (netns + FRR, fakedut)
-deploy/             example configuration, systemd unit, release script
+deploy/             example configuration, systemd unit, install and release scripts
 docs/               development notes
 ```
 

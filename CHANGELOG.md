@@ -15,6 +15,7 @@ First release.
 - Web UI, REST API, WebSocket progress and command-line tools, in English and Japanese. Results can be compared and exported as CSV and JSON
 - Login with local accounts (admin and user), expiry dates, API tokens, an operation log, and HTTPS with a given or self-signed certificate
 - `probe-bench` to check the packet rate of the tester itself
+- `install.sh` to install, update and uninstall, with a systemd unit
 
 ### Known limitations
 

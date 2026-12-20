@@ -54,7 +54,7 @@ DUTに最大200万経路をeBGPで一気に広報し、全プレフィックス�
    ```
 
 3. DUT にポートAとの eBGP を設定し、試験用プレフィックスを含むデフォルトルートが無いことを確かめます（[DUTの準備](#2-dutの準備)）
-4. `sudo routevolley serve` で Web画面を起動し、`https://<テスタ>:8080/` を開いてログインします。証明書は自己署名なので、起動時にログに出るフィンガープリントと見比べてください
+4. `sudo systemctl enable --now routevolley` で Web画面を起動し、`https://<テスタ>:8080/` を開いてログインします。証明書は自己署名なので、`sudo journalctl -u routevolley` に出るフィンガープリントと見比べてください
 5. 「試験設定」でBGPピア、ゲートウェイ、経路を入力し、「試験実行」で開始します。DUTが転送できるようになったプレフィックスの数がグラフに、収束時間が「結果一覧・比較」に出ます
 
 ルータが手元に無いときは、[ソフトウェアDUT](#fakedutfrr不要のソフトウェアdut) で試せます。
@@ -76,16 +76,19 @@ DUTに最大200万経路をeBGPで一気に広報し、全プレフィックス�
 ```sh
 sha256sum -c SHA256SUMS
 tar xzf routevolley-0.1.0-linux-amd64.tar.gz && cd routevolley-0.1.0-linux-amd64
-sudo install -m 0755 bin/routevolley bin/probe-bench /usr/local/bin/
-sudo install -d /etc/routevolley /var/lib/routevolley
-sudo install -m 0644 deploy/config.example.yaml /etc/routevolley/config.yaml   # 初回だけ（既存のファイルを上書きする）
+sudo ./install.sh
 ```
+
+`install.sh` は、プログラムを `/usr/local/bin` に、設定例を `/etc/routevolley/config.yaml` に置き、systemd のユニットを入れて、次の手順を表示します。何も起動しません。
+
+- **更新**: 新しい版の `install.sh` を実行します。設定とデータはそのまま残ります。サービスが動いているときは、試験をしていないときに再起動してください（`sudo systemctl restart routevolley`）
+- **削除**: `sudo systemctl disable --now routevolley` のあと、`sudo ./install.sh --uninstall` を実行します。設定（`/etc/routevolley`）とデータ（`/var/lib/routevolley`）は残るので、不要なら手で消してください
 
 ソースからビルドする場合:
 
 ```sh
 make build          # bin/routevolley, bin/probe-bench, bin/fakedut
-sudo make install   # /usr/local/bin と /etc/routevolley/config.yaml（例）を配置
+sudo make install   # install.sh と同じ
 ```
 
 Web画面はビルド済みのファイル（`web/dist`）をリポジトリに含めているので、Goだけでビルドできます。
@@ -95,7 +98,14 @@ Web画面はビルド済みのファイル（`web/dist`）をリポジトリに�
 開発は macOS でもできます。送受信（AF_XDP / AF_PACKET）と fakedut は Linux 専用なので、macOS では `go vet ./...` と `go test ./...` でそれ以外の部分（BGP、試験設定、結果、API、Web画面）を確認します（`make build` は Linux 用）。
 macOS で `routevolley serve` を起動すると、Web画面と結果の閲覧は動きます（試験の実行はできません）。
 
-systemd で動かす場合は `deploy/routevolley.service` を使います。
+Web画面をサービスとして動かすには、先に設定を済ませてから（「クイックスタート」を参照）次を実行します:
+
+```sh
+sudo systemctl enable --now routevolley   # すぐに起動し、以後は OS の起動時にも起動する
+sudo journalctl -u routevolley            # ログ（証明書のフィンガープリントも出る）
+```
+
+ユニットを変えるときは `sudo systemctl edit routevolley` を使ってください。更新しても変更が残ります。
 
 ## 使い方
 
@@ -529,7 +539,7 @@ internal/i18n/      メッセージカタログ（locales/en.json、locales/ja.j
 internal/netcfg/    ポート設定（ports.json、確認、netlink での反映、VLAN サブインターフェース、ethtool）
 web/                Web画面（src: TypeScript、static: HTML/CSS、dist: ビルド済み）。グラフは Apache ECharts
 testenv/            簡易テスト環境（netns＋FRR、fakedut）
-deploy/             設定例、systemdユニット、リリース用スクリプト
+deploy/             設定例、systemdユニット、インストール用とリリース用のスクリプト
 docs/               開発の記録
 ```
 

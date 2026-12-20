@@ -161,6 +161,14 @@ Checked for login and accounts on Linux (2026-12-18): the same second test machi
 - A result without `started_by`, `stopped_by` and `ports` (as saved by earlier versions) is shown in the result list and details
 - This check found that an aborted test showed the Go error text "context canceled" as its end detail (result details, events) instead of "The test was aborted". Fixed: the detail recorded when the measurement is aborted is kept. Results saved before the fix keep the old text
 
+Checked for the install script and the systemd unit (2026-12-21): the second test machine (Ubuntu 24.04.5, kernel 6.8), with trial archives made by `deploy/build-release.sh` and fakedut on veth
+
+- `install.sh` refuses to run without root. On a machine without RouteVolley it installs the programs, the example configuration and the unit, and neither enables nor starts the service
+- `systemctl enable --now routevolley` starts the Web UI over HTTPS, and the certificate fingerprint is in the journal. A test with 10,000 IPv4 and 10,000 IPv6 routes started through the API of the service reached every prefix
+- Running `install.sh` of another version while the service runs keeps the configuration, the accounts and the port settings, and does not touch the running service. After `systemctl restart` the new version runs, the earlier result is still there and a test reaches every prefix
+- `install.sh --uninstall` refuses while the service runs. After `systemctl disable --now` it removes the programs and the unit and keeps the configuration and the data
+- Not checked: starting the service at boot
+
 ## Items to verify on real hardware
 
 ### Phase 1 (AF_XDP performance)
