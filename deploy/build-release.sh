@@ -23,6 +23,7 @@ for c in routevolley probe-bench; do
 		-o "release/$name/bin/$c" "./cmd/$c"
 done
 cp README.md README.ja.md CHANGELOG.md LICENSE web/dist/THIRD_PARTY_LICENSES.txt "release/$name/"
+cp -R docs "release/$name/"
 cp deploy/config.example.yaml deploy/routevolley.service "release/$name/deploy/"
 cd release
 # files owned by root, without macOS metadata (GNU tar and bsdtar differ)
