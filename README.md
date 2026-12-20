@@ -26,9 +26,8 @@ The method follows the ideas of [RFC 7747](https://www.rfc-editor.org/rfc/rfc774
 
 > **Status:** Phases 1–4 of the design document, route injection (F-18), login with accounts (F-19) and port settings (F-20) are implemented. After the first version, some parts that had been written from scratch
 > (loading the XDP program, YAML, WebSocket, charts) were replaced with the libraries named in the design document.
-> Functions have been checked in the development environment. Still to do: running the new XDP program on a real kernel,
-> performance on real NICs (2 million packets/s), and verification against real routers (phase 5).
-> See "Items to verify on real hardware" below.
+> Functions have been checked on Ubuntu 24.04 (kernel 6.8), and tests with up to 1 million routes against a real router at 1 Gbit/s (Intel X550, zero-copy).
+> The extensions F-13 to F-17 are planned. See [CHANGELOG.md](CHANGELOG.md) for the known limitations.
 
 ## Requirements
 
@@ -41,6 +40,18 @@ The method follows the ideas of [RFC 7747](https://www.rfc-editor.org/rfc/rfc774
 | Build | Go 1.25 or later (the Go in Ubuntu 24.04's apt is too old; install it from https://go.dev/dl/. Go modules are fetched automatically). Node.js (npm) only if you change the Web UI |
 
 ## Build and install
+
+To use a release (Linux on x86-64), download the archive and `SHA256SUMS` from [Releases](https://github.com/kt-yamaguchi/RouteVolley/releases). Nothing needs to be built:
+
+```sh
+sha256sum -c SHA256SUMS
+tar xzf routevolley-0.1.0-linux-amd64.tar.gz && cd routevolley-0.1.0-linux-amd64
+sudo install -m 0755 bin/routevolley bin/probe-bench /usr/local/bin/
+sudo install -d /etc/routevolley /var/lib/routevolley
+sudo install -m 0644 deploy/config.example.yaml /etc/routevolley/config.yaml   # first installation only: overwrites the file
+```
+
+To build from source:
 
 ```sh
 make build          # bin/routevolley, bin/probe-bench, bin/fakedut

@@ -1,7 +1,8 @@
-VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo 0.1.0-dev)
+# Tags are vX.Y.Z; the version itself has no "v" (the Web UI adds it).
+VERSION ?= $(patsubst v%,%,$(shell git describe --tags --always --dirty 2>/dev/null || echo 0.1.0-dev))
 LDFLAGS := -s -w -X main.version=$(VERSION)
 
-.PHONY: all build web test bench vet clean install
+.PHONY: all build web test bench vet clean install release
 
 all: build
 
@@ -25,6 +26,11 @@ test:
 bench:
 	go test -run XXX -bench . -benchmem ./internal/...
 
+# Builds the files attached to a GitHub release into release/ (linux/amd64).
+# Run it on a clean checkout of the release tag.
+release:
+	deploy/build-release.sh $(VERSION)
+
 install: build
 	install -m 0755 bin/routevolley /usr/local/bin/routevolley
 	install -m 0755 bin/probe-bench /usr/local/bin/probe-bench
@@ -32,4 +38,4 @@ install: build
 	test -f /etc/routevolley/config.yaml || install -m 0644 deploy/config.example.yaml /etc/routevolley/config.yaml
 
 clean:
-	rm -rf bin
+	rm -rf bin release
